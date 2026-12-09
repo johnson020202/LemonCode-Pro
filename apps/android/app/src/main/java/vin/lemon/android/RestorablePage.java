@@ -22,11 +22,32 @@ public final class RestorablePage {
             String room = path.substring(3).replaceAll("/+$", "");
             if (!ROOM.matcher(room).matches()) return null;
             String scheme = "http".equalsIgnoreCase(uri.getScheme()) ? "http" : "https";
-            return new URI(scheme, null, uri.getHost(), uri.getPort(), "/p/" + room, null, null)
+            String safeQuery = sanitizeRoutingQuery(uri.getRawQuery());
+            String base = new URI(scheme, null, uri.getHost(), uri.getPort(), "/p/" + room, null, null)
                     .toASCIIString();
+            return safeQuery == null ? base : base + "?" + safeQuery;
         } catch (URISyntaxException exception) {
             return null;
         }
+    }
+
+    /** 仅保留无敏感信息的路由提示参数（ips / p / wan），支持跨 Wi-Fi 与 5G 冷启动漫游恢复。 */
+    private static String sanitizeRoutingQuery(String rawQuery) {
+        if (rawQuery == null || rawQuery.isEmpty()) return null;
+        StringBuilder out = new StringBuilder();
+        for (String pair : rawQuery.split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq <= 0) continue;
+            String key = pair.substring(0, eq);
+            String val = pair.substring(eq + 1);
+            if (("ips".equals(key) || "p".equals(key) || "wan".equals(key))
+                    && !val.isEmpty() && val.length() <= 256
+                    && val.matches("[A-Za-z0-9._,%:-]+")) {
+                if (out.length() > 0) out.append('&');
+                out.append(key).append('=').append(val);
+            }
+        }
+        return out.length() == 0 ? null : out.toString();
     }
 
     /** local 绑定到实际本机端口；MIRROR 独立于本机运行时，可在启动时直接恢复。 */

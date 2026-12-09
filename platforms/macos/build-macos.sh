@@ -8,7 +8,7 @@ CONTENTS_DIR="${APP_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 RES_DIR="${CONTENTS_DIR}/Resources"
 DMG_STAGING="${DIST_DIR}/dmg-root"
-DMG_OUT="${DIST_DIR}/LemonCode-Pro-v6.1.0-macos-arm64.dmg"
+DMG_OUT="${DIST_DIR}/LemonCode-Pro-v6.2.0-macos-arm64.dmg"
 
 echo "[1/5] Preparing macOS app bundle skeleton..."
 rm -rf "${APP_BUNDLE}" "${DMG_STAGING}" "${DMG_OUT}"
@@ -49,9 +49,9 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>6.1.0</string>
+  <string>6.2.0</string>
   <key>CFBundleVersion</key>
-  <string>6010000</string>
+  <string>6020000</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
   <key>NSHighResolutionCapable</key>
@@ -74,7 +74,7 @@ echo "[5/5] Creating compressed macOS arm64 DMG..."
 mkdir -p "${DMG_STAGING}"
 cp -R "${APP_BUNDLE}" "${DMG_STAGING}/LemonCode.app"
 ln -s /Applications "${DMG_STAGING}/Applications"
-hdiutil create -volname "LemonCode Pro 6.1" -srcfolder "${DMG_STAGING}" -ov -format UDZO "${DMG_OUT}"
+hdiutil create -volname "LemonCode Pro 6.2" -srcfolder "${DMG_STAGING}" -ov -format UDZO "${DMG_OUT}"
 rm -rf "${DMG_STAGING}"
 
 ls -lh "${DMG_OUT}"

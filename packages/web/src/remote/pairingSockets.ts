@@ -2,8 +2,11 @@ import { connectViaExistingWebSocket, connectViaWebSocket } from "@lcode/client"
 import { describePairingClose, parsePairingControlFrame, type PairingFailureKey } from "./pairingFrames.js";
 import { loadStoredPairingCredential } from "./pairingCredentialStore.js";
 
+const DEFAULT_WAN_WS_ORIGIN = "wss://sync.doneapp.tech";
+const ANDROID_LOCAL_TURBO_WAN_PROXY = "ws://127.0.0.1:31237/turbo/wan";
 const lastRxSeqByRoom = new Map<string, number>();
 const sessionKeyByRoom = new Map<string, string>();
+const preferredWsOriginIndex = new Map<string, number>();
 const tabInstanceId = (() => {
   const bytes = new Uint8Array(8);
   if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
@@ -11,6 +14,83 @@ const tabInstanceId = (() => {
   }
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 })();
+
+function isAndroidNativeShell(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof (window as Window & { lemonAndroid?: { postMessage?: unknown } }).lemonAndroid
+      ?.postMessage === "function"
+  );
+}
+
+function getCandidateWsOrigins(): string[] {
+  const sameProto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  const sameOrigin = `${sameProto}//${window.location.host}`;
+  const list: string[] = [];
+  if (window.location.protocol === "https:" && isAndroidNativeShell()) {
+    // Route 5G WebSockets through local <1.8MB Rust DoH + TLS 1.3 SNI accelerator first (immune to carrier DNS timeouts!)
+    list.push(ANDROID_LOCAL_TURBO_WAN_PROXY);
+  }
+  list.push(sameOrigin);
+  if (window.location.protocol === "https:") {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const port = params.get("p") || "31230";
+      const ips = (params.get("ips") || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (isAndroidNativeShell()) {
+        for (const ip of ips) {
+          if (ip.startsWith("172.19.") || ip.startsWith("198.18.")) continue;
+          const cand = `ws://${ip}:${port}`;
+          if (!list.includes(cand)) list.push(cand);
+        }
+      }
+    } catch {}
+  }
+  // On HTTP LAN pages, upward TLS (`wss://`) & loopback (`127.0.0.1`) are permitted by Mixed-Content policy,
+  // enabling seamless 0-drop roaming from Home Wi-Fi -> 5G Cellular without reloading the page!
+  if (window.location.protocol === "http:") {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const port = params.get("p") || window.location.port || "31230";
+      const ips = (params.get("ips") || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      for (const ip of ips) {
+        if (ip.startsWith("172.19.") || ip.startsWith("198.18.")) continue;
+        const cand = `ws://${ip}:${port}`;
+        if (!list.includes(cand)) list.push(cand);
+      }
+      if (isAndroidNativeShell() && !list.includes(ANDROID_LOCAL_TURBO_WAN_PROXY)) {
+        list.push(ANDROID_LOCAL_TURBO_WAN_PROXY);
+      }
+      const wanParam = params.get("wan")?.trim();
+      if (wanParam) {
+        const wanWs = wanParam
+          .replace(/^https:\/\//i, "wss://")
+          .replace(/^http:\/\//i, "ws://")
+          .replace(/\/+$/, "");
+        if ((wanWs.startsWith("wss://") || wanWs.startsWith("ws://")) && !list.includes(wanWs)) {
+          list.push(wanWs);
+        }
+      }
+    } catch {}
+    if (!list.includes(DEFAULT_WAN_WS_ORIGIN)) {
+      list.push(DEFAULT_WAN_WS_ORIGIN);
+    }
+  }
+  return list;
+}
+
+function rotateWsOriginOnFailure(roomId: string): void {
+  const candidates = getCandidateWsOrigins();
+  if (candidates.length <= 1) return;
+  const next = ((preferredWsOriginIndex.get(roomId) ?? 0) + 1) % candidates.length;
+  preferredWsOriginIndex.set(roomId, next);
+}
 
 function getOrCreateSessionKey(roomId: string): string {
   let existing = sessionKeyByRoom.get(roomId);
@@ -34,19 +114,22 @@ function extractRoomIdFromWsUrl(wsUrl: string): string {
   }
 }
 
-function resolveSameOriginWsUrl(pathWithQuery: string): string {
-  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${protocol}//${window.location.host}${pathWithQuery}`;
+function resolveAdaptiveWsUrl(roomId: string, pathWithQuery: string): string {
+  const candidates = getCandidateWsOrigins();
+  const idx = (preferredWsOriginIndex.get(roomId) ?? 0) % candidates.length;
+  return `${candidates[idx]}${pathWithQuery}`;
 }
 export function buildPairingSocketUrl(roomId: string, capability: string): string {
-  return resolveSameOriginWsUrl(
+  return resolveAdaptiveWsUrl(
+    roomId,
     `/ws/pair?roomId=${encodeURIComponent(roomId)}&auth=${encodeURIComponent(capability)}`,
   );
 }
 export function buildDataSocketUrl(roomId: string, deviceCredential: string, allowResume = true): string {
   const sessionKey = getOrCreateSessionKey(roomId);
   const lastSeq = allowResume ? getRoomLastRxSeq(roomId) : 0;
-  return resolveSameOriginWsUrl(
+  return resolveAdaptiveWsUrl(
+    roomId,
     `/ws?roomId=${encodeURIComponent(roomId)}&auth=${encodeURIComponent(deviceCredential)}&session=${encodeURIComponent(sessionKey)}&lastRxSeq=${lastSeq}`,
   );
 }
@@ -57,10 +140,16 @@ export type PairingSocketOutcome =
   | { kind: "worker-error"; message?: string }
   | { kind: "failed"; key: PairingFailureKey };
 const PAIRING_SOCKET_TIMEOUT_MS = 10 * 60 * 1000;
-export function openPairingSocket(url: string, onOpen: () => void): Promise<PairingSocketOutcome> {
+function openPairingSocketOnce(url: string, onOpen: () => void): Promise<PairingSocketOutcome> {
   return new Promise((resolve) => {
     let settled = false;
-    const ws = new WebSocket(url);
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(url);
+    } catch {
+      resolve({ kind: "failed", key: "network" });
+      return;
+    }
     const finish = (outcome: PairingSocketOutcome) => {
       if (settled) {
         return;
@@ -78,6 +167,9 @@ export function openPairingSocket(url: string, onOpen: () => void): Promise<Pair
       PAIRING_SOCKET_TIMEOUT_MS,
     );
     ws.addEventListener("open", () => onOpen());
+    ws.addEventListener("error", () => {
+      finish({ kind: "failed", key: "network" });
+    });
     ws.addEventListener("message", (event) => {
       const frame = parsePairingControlFrame(event.data);
       if (!frame) {
@@ -111,6 +203,30 @@ export function openPairingSocket(url: string, onOpen: () => void): Promise<Pair
       finish({ kind: "failed", key: describePairingClose(event.code, event.reason) });
     });
   });
+}
+
+export async function openPairingSocket(url: string, onOpen: () => void): Promise<PairingSocketOutcome> {
+  const roomId = extractRoomIdFromWsUrl(url);
+  let parsedPathWithQuery = "";
+  try {
+    const u = new URL(url);
+    parsedPathWithQuery = `${u.pathname.replace(/^\/turbo\/wan/, "")}${u.search}`;
+  } catch {
+    return openPairingSocketOnce(url, onOpen);
+  }
+  const candidates = getCandidateWsOrigins();
+  const maxAttempts = Math.max(1, candidates.length);
+  let lastOutcome: PairingSocketOutcome = { kind: "failed", key: "network" };
+  for (let i = 0; i < maxAttempts; i++) {
+    const attemptUrl = i === 0 ? url : resolveAdaptiveWsUrl(roomId, parsedPathWithQuery);
+    lastOutcome = await openPairingSocketOnce(attemptUrl, onOpen);
+    if (lastOutcome.kind === "failed" && lastOutcome.key === "network") {
+      rotateWsOriginOnFailure(roomId);
+      continue;
+    }
+    return lastOutcome;
+  }
+  return lastOutcome;
 }
 const HEARTBEAT_INTERVAL_MS = 30_000;
 const BRIDGE_OPEN_TIMEOUT_MS = 15_000;
@@ -181,7 +297,12 @@ export function connectBridgedDataSocket(
         socket?.close();
       } catch {
       }
-      if (!connected) reject(new MobileBridgeError(key, detail));
+      if (!connected) {
+        if (key === "network" || key === "bridge-timeout" || key === "heartbeat") {
+          rotateWsOriginOnFailure(roomId);
+        }
+        reject(new MobileBridgeError(key, detail));
+      }
     };
     const bridgeTimeout = setTimeout(() => fail("bridge-timeout"), BRIDGE_OPEN_TIMEOUT_MS);
     let ws: WebSocket;

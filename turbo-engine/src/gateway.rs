@@ -10,8 +10,9 @@ use crate::llm_router::LlmTurboRouter;
 use crate::pty::PtyManager;
 use crate::search::SearchEngine;
 use crate::sync::{
-    enumerate_lan_ips, race_qr_url, random_b64url_43, sha256_b64url, AuthorizedDeviceRecord,
-    PendingDeviceItem, RemoteControlDevice, ReplayableBridgeSession, SyncHub, RING_CAPACITY,
+    connect_ws_smart, enumerate_lan_ips, race_qr_url, random_b64url_43, resolve_host_doh,
+    sha256_b64url, AuthorizedDeviceRecord, PendingDeviceItem, RemoteControlDevice,
+    ReplayableBridgeSession, SyncHub, RING_CAPACITY,
 };
 use anyhow::Result;
 use axum::{
@@ -119,11 +120,17 @@ impl TurboState {
             // LemonSync v2 WebSocket Pairing & Zero-Drop Replay Data Bridge
             .route("/ws/pair", get(handle_ws_pair))
             .route("/ws", get(handle_ws_data))
+            // Local Android JNI DoH + TLS 1.3 SNI 5G Edge WebSocket accelerator (`ws://127.0.0.1:31237/turbo/wan/...`)
+            .route("/turbo/wan/ws/pair", get(handle_wan_proxy_pair))
+            .route("/turbo/wan/ws", get(handle_wan_proxy_data))
             // Reverse proxy all static UI assets, `/p/:roomId` SPA routes, and `/api/*` to upstream `@lcode/server`
             .fallback(handle_proxy_fallback)
             .layer(CorsLayer::permissive())
             .with_state(self.clone());
 
+        if bind_host != "127.0.0.1" {
+            self.clone().spawn_cloud_relay_daemon();
+        }
         let addr: SocketAddr = format!("{}:{}", bind_host, self.gateway_port).parse()?;
         let listener = TcpListener::bind(addr).await?;
         println!(
@@ -146,10 +153,12 @@ async fn handle_health(State(st): State<Arc<TurboState>>) -> Json<Value> {
     Json(json!({
         "ok": true,
         "engine": "lemoncode-turbo",
-        "version": "6.1.0",
+        "version": "6.2.0",
         "gatewayPort": st.gateway_port,
         "upstreamPort": st.upstream_port,
         "lanIps": enumerate_lan_ips(),
+        "cloudRelayUrl": st.sync.cloud_relay_origin(),
+        "cloudTunnelOnline": st.sync.cloud_tunnel_online.load(Ordering::Relaxed),
         "llmChannels": st.llm.channels.read().len(),
     }))
 }
@@ -460,7 +469,10 @@ async fn handle_pairing_set_config(
     }
     if let Some(url) = req.worker_base_url {
         let trimmed = url.trim().to_string();
-        if trimmed.is_empty() || trimmed == "https://code.lemon.vin" {
+        if trimmed.is_empty()
+            || trimmed == "https://code.lemon.vin"
+            || trimmed == crate::sync::DEFAULT_CLOUD_RELAY_URL
+        {
             *st.sync.custom_worker_url.write() = None;
         } else {
             *st.sync.custom_worker_url.write() = Some(trimmed);
@@ -475,17 +487,29 @@ async fn handle_pairing_set_config(
     if let Some(idle) = req.idle_disconnect_ms {
         *st.sync.idle_disconnect_ms.write() = idle;
     }
+    st.sync.notify_room_change();
     st.sync.broadcast_state();
     Json(json!({ "success": true }))
 }
 
 async fn handle_pairing_start(State(st): State<Arc<TurboState>>) -> Json<Value> {
     let (room_id, pairing_url, expires_at) = st.sync.start_pairing();
+    // Wait up to 900ms for outbound 5G cloud tunnel (`wss://sync.doneapp.tech/ws/host-ctl`) to register the new room
+    if st.sync.cloud_relay_origin().is_some() {
+        let deadline = std::time::Instant::now() + Duration::from_millis(900);
+        while std::time::Instant::now() < deadline {
+            if st.sync.cloud_ready_room_id.read().as_deref() == Some(room_id.as_str()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
     Json(json!({
         "success": true,
         "roomId": room_id,
         "pairingUrl": pairing_url,
         "expiresAt": expires_at,
+        "cloudTunnelOnline": st.sync.cloud_tunnel_online.load(Ordering::Relaxed),
     }))
 }
 
@@ -527,8 +551,39 @@ async fn handle_pairing_revoke(
     Json(json!({ "ok": true }))
 }
 
-async fn handle_pairing_test() -> Json<Value> {
-    Json(json!({ "success": true, "latencyMs": 1 }))
+async fn handle_pairing_test(State(st): State<Arc<TurboState>>) -> Json<Value> {
+    if let Some(relay_url) = st.sync.cloud_relay_origin() {
+        let t0 = std::time::Instant::now();
+        let ws_probe = format!(
+            "{}/turbo/pairing/state-ws",
+            relay_url
+                .trim_end_matches('/')
+                .replacen("https://", "wss://", 1)
+                .replacen("http://", "ws://", 1)
+        );
+        match tokio::time::timeout(Duration::from_secs(5), connect_ws_smart(&ws_probe)).await {
+            Ok(Ok((mut ws, _))) => {
+                let _ = ws.close(None).await;
+                let ms = (t0.elapsed().as_secs_f64() * 1000.0).round() as u64;
+                let _ = resolve_host_doh("sync.doneapp.tech").await;
+                Json(json!({
+                    "success": true,
+                    "latencyMs": ms.max(1),
+                    "cloudTunnelOnline": st.sync.cloud_tunnel_online.load(Ordering::Relaxed),
+                }))
+            }
+            Ok(Err(e)) => Json(json!({
+                "success": false,
+                "error": e.to_string(),
+            })),
+            Err(_) => Json(json!({
+                "success": false,
+                "error": "Edge relay probe timed out",
+            })),
+        }
+    } else {
+        Json(json!({ "success": true, "latencyMs": 1 }))
+    }
 }
 
 #[derive(Deserialize)]
@@ -721,6 +776,121 @@ fn open_target_native(target: &str, reveal_in_folder: bool) {
 // LemonSync v2 WebSocket Pairing (`WS /ws/pair`) & Zero-Drop Data Bridge (`WS /ws`)
 // ============================================================================
 
+async fn handle_wan_proxy_pair(
+    ws: WebSocketUpgrade,
+    uri: axum::http::Uri,
+    State(st): State<Arc<TurboState>>,
+) -> Response {
+    let raw_query = uri.query().unwrap_or_default().to_string();
+    ws.on_upgrade(move |socket| run_wan_ws_accelerator(st, socket, "/ws/pair", raw_query))
+}
+
+async fn handle_wan_proxy_data(
+    ws: WebSocketUpgrade,
+    uri: axum::http::Uri,
+    State(st): State<Arc<TurboState>>,
+) -> Response {
+    let raw_query = uri.query().unwrap_or_default().to_string();
+    ws.on_upgrade(move |socket| run_wan_ws_accelerator(st, socket, "/ws", raw_query))
+}
+
+async fn run_wan_ws_accelerator(
+    st: Arc<TurboState>,
+    local_ws: WebSocket,
+    remote_path: &'static str,
+    raw_query: String,
+) {
+    let params: HashMap<String, String> = url::form_urlencoded::parse(raw_query.as_bytes())
+        .into_owned()
+        .collect();
+    let relay_http = params
+        .get("wan")
+        .cloned()
+        .or_else(|| st.sync.cloud_relay_origin())
+        .unwrap_or_else(|| crate::sync::DEFAULT_CLOUD_RELAY_URL.to_string());
+    let relay_ws = relay_http
+        .trim_end_matches('/')
+        .replacen("https://", "wss://", 1)
+        .replacen("http://", "ws://", 1);
+    let target_url = if raw_query.is_empty() {
+        format!("{}{}", relay_ws, remote_path)
+    } else {
+        format!("{}{}?{}", relay_ws, remote_path, raw_query)
+    };
+
+    let Ok(Ok((remote_ws, _))) =
+        tokio::time::timeout(Duration::from_secs(8), connect_ws_smart(&target_url)).await
+    else {
+        let mut s = local_ws;
+        let _ = s.close().await;
+        return;
+    };
+
+    let (mut loc_sink, mut loc_stream) = local_ws.split();
+    let (mut rem_sink, mut rem_stream) = remote_ws.split();
+
+    let c2s = async move {
+        while let Some(Ok(msg)) = loc_stream.next().await {
+            let out = match msg {
+                WsMessage::Binary(b) => TungMsg::Binary(b.to_vec().into()),
+                WsMessage::Text(t) => TungMsg::Text(t.to_string().into()),
+                WsMessage::Ping(p) => TungMsg::Ping(p.to_vec().into()),
+                WsMessage::Pong(p) => TungMsg::Pong(p.to_vec().into()),
+                WsMessage::Close(cf) => {
+                    if let Some(c) = cf {
+                        let _ = rem_sink
+                            .send(TungMsg::Close(Some(
+                                tokio_tungstenite::tungstenite::protocol::CloseFrame {
+                                    code: tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::from(c.code),
+                                    reason: c.reason.to_string().into(),
+                                },
+                            )))
+                            .await;
+                    }
+                    break;
+                }
+            };
+            if rem_sink.send(out).await.is_err() {
+                break;
+            }
+        }
+        let _ = rem_sink.close().await;
+    };
+
+    let s2c = async move {
+        while let Some(Ok(msg)) = rem_stream.next().await {
+            let out = match msg {
+                TungMsg::Binary(b) => WsMessage::Binary(Bytes::from(b.to_vec())),
+                TungMsg::Text(t) => WsMessage::Text(t.to_string().into()),
+                TungMsg::Ping(p) => WsMessage::Ping(Bytes::from(p.to_vec())),
+                TungMsg::Pong(p) => WsMessage::Pong(Bytes::from(p.to_vec())),
+                TungMsg::Close(cf) => {
+                    if let Some(c) = cf {
+                        let code_u16: u16 = c.code.into();
+                        let _ = loc_sink
+                            .send(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
+                                code: code_u16,
+                                reason: c.reason.to_string().into(),
+                            })))
+                            .await;
+                    }
+                    break;
+                }
+                _ => continue,
+            };
+            if loc_sink.send(out).await.is_err() {
+                break;
+            }
+        }
+        let _ = loc_sink.close().await;
+    };
+
+    tokio::select! {
+        _ = c2s => {}
+        _ = s2c => {}
+    }
+}
+
 async fn handle_ws_pair(
     ws: WebSocketUpgrade,
     Query(params): Query<HashMap<String, String>>,
@@ -738,111 +908,408 @@ async fn handle_ws_pair(
         .collect::<String>();
 
     ws.on_upgrade(move |mut socket| async move {
-        let room_opt = st.sync.active_room.read().clone();
-        let Some(room) = room_opt else {
-            let _ = socket
-                .send(WsMessage::Text(
-                    json!({ "type": "room.expired", "roomId": room_id })
-                        .to_string()
-                        .into(),
-                ))
-                .await;
-            return;
-        };
-        if room.room_id != room_id || room.capability != auth {
-            let _ = socket
-                .send(WsMessage::Text(
-                    json!({ "type": "error", "code": "AUTH_FAILED", "message": "Invalid room or capability" })
-                        .to_string()
-                        .into(),
-                ))
-                .await;
-            return;
-        }
-        if room.expires_at < now_ms() {
-            let _ = socket
-                .send(WsMessage::Text(
-                    json!({ "type": "room.expired", "roomId": room_id })
-                        .to_string()
-                        .into(),
-                ))
-                .await;
-            return;
-        }
-
-        let device_name = infer_device_name(&ua);
-        let req_id = format!("req-{}", &random_b64url_43()[..12]);
-
-        // Instant 1-RTT QR Auto-Approve (<0.5ms!) when allowNewDevices & autoApproveQr are true
-        let accepted = if *st.sync.allow_new_devices.read() && *st.sync.auto_approve_qr.read() {
-            true
-        } else {
-            let (tx, rx) = oneshot::channel::<bool>();
-            st.sync.pending_decisions.insert(
-                req_id.clone(),
-                (
-                    PendingDeviceItem {
-                        requestId: req_id.clone(),
-                        deviceName: device_name.clone(),
-                        ua: ua.clone(),
-                    },
-                    tx,
-                ),
-            );
-            st.sync.broadcast_state();
-            tokio::time::timeout(Duration::from_secs(120), rx)
-                .await
-                .ok()
-                .and_then(|r| r.ok())
-                .unwrap_or(false)
-        };
-
-        if !accepted {
-            let _ = socket
-                .send(WsMessage::Text(
-                    json!({ "type": "pairing.rejected", "reason": "declined" })
-                        .to_string()
-                        .into(),
-                ))
-                .await;
-            return;
-        }
-
-        let device_id = format!("dev-{}", &random_b64url_43()[..16]);
-        let credential = random_b64url_43();
-        let cred_hash = sha256_b64url(&credential);
-        let ts = now_ms();
-        st.sync.devices.insert(
-            device_id.clone(),
-            AuthorizedDeviceRecord {
-                info: RemoteControlDevice {
-                    deviceId: device_id.clone(),
-                    deviceName: device_name.clone(),
-                    grantedAt: ts,
-                    lastSeenAt: ts,
-                },
-                credential: credential.clone(),
-                cred_hash: cred_hash.clone(),
-                connected: false,
-            },
-        );
-        st.sync.save_persisted_devices();
-        st.sync.broadcast_state();
-
-        let accepted_frame = json!({
-            "type": "pairing.accepted",
-            "requestId": req_id,
-            "roomId": room_id,
-            "deviceId": device_id,
-            "deviceName": device_name,
-            "deviceCredential": credential,
-            "credHash": cred_hash,
-            "grantedAt": ts,
-        });
+        let reply = evaluate_pairing_handshake(&st, &room_id, &auth, &ua).await;
         let _ = socket
-            .send(WsMessage::Text(accepted_frame.to_string().into()))
+            .send(WsMessage::Text(reply.to_string().into()))
             .await;
     })
+}
+
+async fn evaluate_pairing_handshake(
+    st: &Arc<TurboState>,
+    room_id: &str,
+    auth: &str,
+    ua: &str,
+) -> Value {
+    let room_opt = st.sync.active_room.read().clone();
+    let Some(room) = room_opt else {
+        return json!({ "type": "room.expired", "roomId": room_id });
+    };
+    if room.room_id != room_id || room.capability != auth {
+        return json!({ "type": "error", "code": "AUTH_FAILED", "message": "Invalid room or capability" });
+    }
+    if room.expires_at < now_ms() {
+        return json!({ "type": "room.expired", "roomId": room_id });
+    }
+
+    let device_name = infer_device_name(ua);
+    let req_id = format!("req-{}", &random_b64url_43()[..12]);
+
+    let accepted = if *st.sync.allow_new_devices.read() && *st.sync.auto_approve_qr.read() {
+        true
+    } else {
+        let (tx, rx) = oneshot::channel::<bool>();
+        st.sync.pending_decisions.insert(
+            req_id.clone(),
+            (
+                PendingDeviceItem {
+                    requestId: req_id.clone(),
+                    deviceName: device_name.clone(),
+                    ua: ua.to_string(),
+                },
+                tx,
+            ),
+        );
+        st.sync.broadcast_state();
+        tokio::time::timeout(Duration::from_secs(120), rx)
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or(false)
+    };
+
+    if !accepted {
+        return json!({ "type": "pairing.rejected", "reason": "declined" });
+    }
+
+    let device_id = format!("dev-{}", &random_b64url_43()[..16]);
+    let credential = random_b64url_43();
+    let cred_hash = sha256_b64url(&credential);
+    let ts = now_ms();
+    st.sync.devices.insert(
+        device_id.clone(),
+        AuthorizedDeviceRecord {
+            info: RemoteControlDevice {
+                deviceId: device_id.clone(),
+                deviceName: device_name.clone(),
+                grantedAt: ts,
+                lastSeenAt: ts,
+            },
+            credential: credential.clone(),
+            cred_hash: cred_hash.clone(),
+            connected: false,
+        },
+    );
+    st.sync.save_persisted_devices();
+    st.sync.broadcast_state();
+
+    json!({
+        "type": "pairing.accepted",
+        "requestId": req_id,
+        "roomId": room_id,
+        "deviceId": device_id,
+        "deviceName": device_name,
+        "deviceCredential": credential,
+        "credHash": cred_hash,
+        "grantedAt": ts,
+    })
+}
+
+// ============================================================================
+// Outbound 5G / WAN Cloud Edge Tunnel (`wss://sync.doneapp.tech/ws/host-ctl` & `/ws/host-bridge`)
+// ============================================================================
+
+impl TurboState {
+    pub fn spawn_cloud_relay_daemon(self: Arc<Self>) {
+        tokio::spawn(async move {
+            let mut change_rx = self.sync.room_change_tx.subscribe();
+            loop {
+                let enabled = *self.sync.enabled.read();
+                let room_opt = self.sync.active_room.read().clone();
+                let relay_opt = self.sync.cloud_relay_origin();
+
+                let (Some(room), Some(relay_http)) = (room_opt, relay_opt) else {
+                    self.sync.cloud_tunnel_online.store(false, Ordering::SeqCst);
+                    *self.sync.cloud_ready_room_id.write() = None;
+                    let _ = change_rx.changed().await;
+                    continue;
+                };
+                if !enabled {
+                    self.sync.cloud_tunnel_online.store(false, Ordering::SeqCst);
+                    *self.sync.cloud_ready_room_id.write() = None;
+                    let _ = change_rx.changed().await;
+                    continue;
+                }
+
+                let relay_ws = relay_http
+                    .replacen("https://", "wss://", 1)
+                    .replacen("http://", "ws://", 1);
+                let ctl_url = format!(
+                    "{}/ws/host-ctl?roomId={}&hostToken={}",
+                    relay_ws, room.room_id, room.host_token
+                );
+
+                match tokio::time::timeout(Duration::from_secs(8), connect_ws_smart(&ctl_url)).await {
+                    Ok(Ok((ws_stream, _))) => {
+                        self.sync.cloud_tunnel_online.store(true, Ordering::SeqCst);
+                        *self.sync.cloud_ready_room_id.write() = Some(room.room_id.clone());
+                        let (mut sink, mut stream) = ws_stream.split();
+                        let mut ping_tick = tokio::time::interval(Duration::from_secs(20));
+                        ping_tick.tick().await;
+
+                        loop {
+                            tokio::select! {
+                                _ = change_rx.changed() => {
+                                    let _ = sink.close().await;
+                                    break;
+                                }
+                                _ = ping_tick.tick() => {
+                                    if sink.send(TungMsg::Text("{\"type\":\"ping\"}".into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                msg = stream.next() => {
+                                    match msg {
+                                        Some(Ok(TungMsg::Text(txt))) => {
+                                            if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                                                if v.get("type").and_then(|t| t.as_str()) == Some("spawn_bridge") {
+                                                    let conn_id = v.get("connId").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+                                                    let kind = v.get("kind").and_then(|x| x.as_str()).unwrap_or("data").to_string();
+                                                    let query = v.get("query").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+                                                    let ua = v.get("ua").and_then(|x| x.as_str()).unwrap_or("Android 5G").to_string();
+                                                    if !conn_id.is_empty() {
+                                                        tokio::spawn(run_cloud_host_bridge(
+                                                            self.clone(),
+                                                            relay_ws.clone(),
+                                                            room.room_id.clone(),
+                                                            room.host_token.clone(),
+                                                            conn_id,
+                                                            kind,
+                                                            query,
+                                                            ua,
+                                                        ));
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Some(Ok(TungMsg::Close(_))) | None | Some(Err(_)) => break,
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                        self.sync.cloud_tunnel_online.store(false, Ordering::SeqCst);
+                    }
+                    _ => {
+                        self.sync.cloud_tunnel_online.store(false, Ordering::SeqCst);
+                        tokio::select! {
+                            _ = change_rx.changed() => {}
+                            _ = tokio::time::sleep(Duration::from_millis(800)) => {}
+                        }
+                    }
+                }
+            }
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_cloud_host_bridge(
+    st: Arc<TurboState>,
+    relay_ws: String,
+    room_id: String,
+    host_token: String,
+    conn_id: String,
+    kind: String,
+    query: String,
+    ua: String,
+) {
+    let bridge_url = format!(
+        "{}/ws/host-bridge?roomId={}&connId={}&hostToken={}",
+        relay_ws, room_id, conn_id, host_token
+    );
+    let Ok(Ok((mut bridge_ws, _))) =
+        tokio::time::timeout(Duration::from_secs(8), connect_ws_smart(&bridge_url)).await
+    else {
+        return;
+    };
+
+    let params: HashMap<String, String> = url::form_urlencoded::parse(query.as_bytes())
+        .into_owned()
+        .collect();
+
+    if kind == "pair" {
+        let q_room = params.get("roomId").cloned().unwrap_or(room_id);
+        let auth = params.get("auth").cloned().unwrap_or_default();
+        let reply = evaluate_pairing_handshake(&st, &q_room, &auth, &ua).await;
+        let _ = bridge_ws
+            .send(TungMsg::Text(reply.to_string().into()))
+            .await;
+        let _ = bridge_ws.close(None).await;
+        return;
+    }
+
+    // `kind == "data"`: Zero-Drop 4096-Frame Ring Replay Bridge over Global 5G Relay!
+    let cred = params.get("auth").cloned().unwrap_or_default();
+    let Some(dev) = st.sync.find_device_by_credential(&cred) else {
+        let _ = bridge_ws
+            .send(TungMsg::Close(Some(
+                tokio_tungstenite::tungstenite::protocol::CloseFrame {
+                    code: tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Library(4007),
+                    reason: "device revoked".into(),
+                },
+            )))
+            .await;
+        let _ = bridge_ws.close(None).await;
+        return;
+    };
+
+    let device_id = dev.info.deviceId.clone();
+    if let Some(mut entry) = st.sync.devices.get_mut(&device_id) {
+        entry.connected = true;
+        entry.info.lastSeenAt = now_ms();
+    }
+    st.sync.broadcast_state();
+
+    let session_key = params
+        .get("session")
+        .cloned()
+        .unwrap_or_else(|| format!("wan-{}", device_id));
+    let last_rx_seq = params
+        .get("lastRxSeq")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+
+    run_resumable_tung_bridge(st.clone(), bridge_ws, device_id.clone(), session_key, last_rx_seq)
+        .await;
+
+    if let Some(mut entry) = st.sync.devices.get_mut(&device_id) {
+        entry.connected = false;
+        entry.info.lastSeenAt = now_ms();
+    }
+    st.sync.broadcast_state();
+}
+
+async fn run_resumable_tung_bridge(
+    st: Arc<TurboState>,
+    mut mobile_ws: tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    device_id: String,
+    session_key: String,
+    last_rx_seq: u64,
+) {
+    let reusable_session = if last_rx_seq > 0 {
+        st.sync.bridge_sessions.get(&session_key).and_then(|existing| {
+            if !existing.alive.load(Ordering::SeqCst) {
+                return None;
+            }
+            let current_tx = existing.tx_seq.load(Ordering::SeqCst);
+            let min_ring_seq = existing.ring.lock().front().map(|(s, _)| *s);
+            let covered = match min_ring_seq {
+                Some(first_seq) => first_seq <= last_rx_seq + 1 && last_rx_seq <= current_tx,
+                None => last_rx_seq == current_tx,
+            };
+            if covered {
+                Some(existing.clone())
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+
+    let (session, resumed) = if let Some(existing) = reusable_session {
+        (existing, true)
+    } else {
+        if let Some((_, stale)) = st.sync.bridge_sessions.remove(&session_key) {
+            stale.alive.store(false, Ordering::SeqCst);
+            let _ = stale.takeover_epoch();
+        }
+        match spawn_persistent_session(st.upstream_port, session_key.clone(), device_id.clone())
+            .await
+        {
+            Ok(s) => {
+                st.sync.bridge_sessions.insert(session_key.clone(), s.clone());
+                (s, false)
+            }
+            Err(_) => return,
+        }
+    };
+
+    let (epoch, mut kill_rx) = session.takeover_epoch();
+    let mut up_rx = session.from_upstream_tx.subscribe();
+
+    let open_frame = json!({
+        "type": "bridge.open",
+        "proto": 1,
+        "deviceId": device_id,
+        "resumed": resumed,
+        "connected": true,
+        "epoch": epoch,
+        "transport": "cloud-5g-edge",
+    });
+    if mobile_ws
+        .send(TungMsg::Text(open_frame.to_string().into()))
+        .await
+        .is_err()
+    {
+        return;
+    }
+
+    let effective_last_seq = if resumed { last_rx_seq } else { 0 };
+    let mut delivered_up_to = effective_last_seq;
+    for (seq, payload) in session.replay_since(effective_last_seq) {
+        let _ = mobile_ws
+            .send(TungMsg::Text(
+                json!({ "type": "sync.seq", "seq": seq }).to_string().into(),
+            ))
+            .await;
+        if mobile_ws
+            .send(TungMsg::Binary(payload.to_vec().into()))
+            .await
+            .is_err()
+        {
+            return;
+        }
+        delivered_up_to = seq;
+    }
+
+    loop {
+        tokio::select! {
+            _ = &mut kill_rx => {
+                let _ = mobile_ws.close(None).await;
+                break;
+            }
+            Ok((seq, payload)) = up_rx.recv() => {
+                if seq <= delivered_up_to {
+                    continue;
+                }
+                let _ = mobile_ws
+                    .send(TungMsg::Text(json!({ "type": "sync.seq", "seq": seq }).to_string().into()))
+                    .await;
+                if mobile_ws
+                    .send(TungMsg::Binary(payload.to_vec().into()))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+                delivered_up_to = seq;
+            }
+            msg = mobile_ws.next() => {
+                match msg {
+                    Some(Ok(TungMsg::Binary(b))) => {
+                        session.rx_seq.fetch_add(1, Ordering::Relaxed);
+                        let _ = session.to_upstream_tx.send(Bytes::from(b.to_vec()));
+                    }
+                    Some(Ok(TungMsg::Text(t))) => {
+                        if let Ok(v) = serde_json::from_str::<Value>(&t) {
+                            match v.get("type").and_then(|x| x.as_str()) {
+                                Some("ping") => {
+                                    if let Some(ack) = v.get("ack").and_then(|x| x.as_u64()) {
+                                        session.ack_up_to(ack);
+                                    }
+                                    let _ = mobile_ws
+                                        .send(TungMsg::Text(json!({ "type": "pong", "epoch": epoch }).to_string().into()))
+                                        .await;
+                                }
+                                Some("ack") => {
+                                    if let Some(ack) = v.get("seq").and_then(|x| x.as_u64()) {
+                                        session.ack_up_to(ack);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    Some(Ok(TungMsg::Close(_))) | None | Some(Err(_)) => break,
+                    _ => {}
+                }
+            }
+        }
+    }
 }
 
 fn infer_device_name(ua: &str) -> String {

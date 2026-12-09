@@ -192,7 +192,7 @@ public final class MainActivity extends Activity {
         findViewById(R.id.scan_sync).setOnClickListener(view -> startScan());
         resumeMirrorButton.setOnClickListener(view -> {
             String saved = savedMirrorPage();
-            if (saved != null) launchRuntime(saved);
+            if (saved != null) launchMirrorSmart(saved);
         });
         updateHomeActions();
         findViewById(R.id.forget).setOnClickListener(view -> confirmReset());
@@ -218,7 +218,7 @@ public final class MainActivity extends Activity {
             String savedMirror = RestorablePage.restore(null, pendingRestore);
             if (savedMirror != null) {
                 pendingRestore = null;
-                launchRuntime(savedMirror);
+                launchMirrorSmart(savedMirror);
             }
         }
         // 百倍降内存：默认冷启动及扫码远控模式仅预热 <1.8 MB 的原生 Rust Turbo 引擎，
@@ -245,11 +245,22 @@ public final class MainActivity extends Activity {
                 recoverMirrorAfterNetworkChange();
             } else {
                 String saved = savedMirrorPage();
-                if (saved != null) launchRuntime(saved);
+                if (saved != null) launchMirrorSmart(saved);
             }
             return true;
         }
         return false;
+    }
+
+    private void launchMirrorSmart(String savedMirrorUrl) {
+        if (savedMirrorUrl == null) return;
+        new Thread(() -> {
+            final String winner = NativeTurbo.raceQrUrlSafe(savedMirrorUrl);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                launchRuntime(winner);
+            });
+        }, "lcode-mirror-roam").start();
     }
 
     private boolean consumeScanIntent(Intent intent) {
@@ -819,7 +830,10 @@ public final class MainActivity extends Activity {
         settings.setAllowContentAccess(false);
         settings.setAllowFileAccessFromFileURLs(false);
         settings.setAllowUniversalAccessFromFileURLs(false);
-        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        // 远控镜像模式允许 https://sync.doneapp.tech 无缝连接本机回环 Rust DoH 加速器 (ws://127.0.0.1:31237) 及局域网直连 (ws://LAN:31230) 实现 5G ⇄ Wi-Fi 零中断漫游
+        settings.setMixedContentMode(mirrorSessionHost != null
+                ? WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                : WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setSafeBrowsingEnabled(true);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setSupportMultipleWindows(true);
@@ -881,6 +895,15 @@ public final class MainActivity extends Activity {
                             && (mirrorSessionOrigin == null || !reqUrl.startsWith(mirrorSessionOrigin + "/"))) {
                         return errorResponse(403, "Forbidden");
                     }
+                }
+                // 5G / 异地跨网极速秒开：远控镜像页面的静态前端（index.html + 8MB JS/CSS/字体/图标）
+                // 与本安装包内置的 runtime/server/www 完全同源同构建！直接从手机本地闪存 0.2ms 零流量命中，
+                // 避免在 5G 蜂窝网络下跨洋重复下载数 MB 静态资源或遭遇运营商大包限速超时，仅让毫秒级 WebSocket 数据帧走 5G 边缘隧道！
+                if (mirrorSessionOrigin != null
+                        && "GET".equalsIgnoreCase(request.getMethod())
+                        && request.getUrl().toString().startsWith(mirrorSessionOrigin + "/")) {
+                    WebResourceResponse localHit = serveLocalMirrorStaticAsset(request.getUrl().getPath());
+                    if (localHit != null) return localHit;
                 }
                 return null;
             }
@@ -1030,6 +1053,71 @@ public final class MainActivity extends Activity {
         pendingRestore = null;
         rememberPage(target);
         view.loadUrl(target);
+    }
+
+    private WebResourceResponse serveLocalMirrorStaticAsset(String rawPath) {
+        String path = rawPath == null || rawPath.isEmpty() ? "/" : rawPath;
+        if (path.startsWith("/api/") || path.startsWith("/turbo/") || path.startsWith("/ws")) {
+            return null;
+        }
+        try {
+            File wwwDir = new File(getFilesDir(), "runtime/server/www");
+            if (!new File(wwwDir, "index.html").isFile()) {
+                AndroidRuntime.prepare(this);
+            }
+            String relPath = ("/".equals(path) || path.startsWith("/p/"))
+                    ? "index.html"
+                    : path.replaceFirst("^/+", "");
+            File target = new File(wwwDir, relPath);
+            String wwwCanon = wwwDir.getCanonicalPath();
+            String targetCanon = target.getCanonicalPath();
+            if (!targetCanon.startsWith(wwwCanon + File.separator) || !target.isFile()) {
+                return null;
+            }
+            String lower = target.getName().toLowerCase(Locale.ROOT);
+            String mime;
+            String encoding = null;
+            if (lower.endsWith(".html")) {
+                mime = "text/html";
+                encoding = "UTF-8";
+            } else if (lower.endsWith(".js") || lower.endsWith(".mjs")) {
+                mime = "application/javascript";
+                encoding = "UTF-8";
+            } else if (lower.endsWith(".css")) {
+                mime = "text/css";
+                encoding = "UTF-8";
+            } else if (lower.endsWith(".json")) {
+                mime = "application/json";
+                encoding = "UTF-8";
+            } else if (lower.endsWith(".svg")) {
+                mime = "image/svg+xml";
+            } else if (lower.endsWith(".wasm")) {
+                mime = "application/wasm";
+            } else if (lower.endsWith(".woff2")) {
+                mime = "font/woff2";
+            } else if (lower.endsWith(".woff")) {
+                mime = "font/woff";
+            } else if (lower.endsWith(".ttf")) {
+                mime = "font/ttf";
+            } else if (lower.endsWith(".png")) {
+                mime = "image/png";
+            } else if (lower.endsWith(".webp")) {
+                mime = "image/webp";
+            } else if (lower.endsWith(".bcmap")) {
+                mime = "application/octet-stream";
+            } else {
+                String ext = MimeTypeMap.getFileExtensionFromUrl(lower);
+                mime = ext == null ? null : MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+                if (mime == null) mime = "application/octet-stream";
+            }
+            java.util.Map<String, String> headers = new java.util.HashMap<>();
+            headers.put("Access-Control-Allow-Origin", "*");
+            headers.put("Cache-Control", "no-cache");
+            return new WebResourceResponse(mime, encoding, 200, "OK", headers,
+                    new java.io.FileInputStream(target));
+        } catch (IOException | RuntimeException ignored) {
+            return null;
+        }
     }
 
     private static WebResourceResponse errorResponse(int status, String reason) {

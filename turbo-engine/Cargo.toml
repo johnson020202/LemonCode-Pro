@@ -1,6 +1,6 @@
 [package]
 name = "lemoncode-turbo"
-version = "6.1.0"
+version = "6.2.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "LemonCode Pro Native Rust Turbo Engine: Trigram+SIMD Search, Cross-Platform POSIX/ConPTY Terminal (incl. Android), and LemonSync v2 Zero-Drop QR Sync Gateway"

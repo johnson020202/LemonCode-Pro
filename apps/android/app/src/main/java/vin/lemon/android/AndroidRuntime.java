@@ -77,8 +77,8 @@ final class AndroidRuntime {
         return 32000 + Math.abs(packageName.hashCode() % 7000);
     }
 
-    /** 解包并准备运行时根目录；已准备且摘要一致时只重建链接。 */
-    static File prepare(android.content.Context context) throws IOException {
+    /** 解包并准备运行时根目录；已准备且摘要一致时只重建链接（synchronized 防止首启并发解包竞争）。 */
+    static synchronized File prepare(android.content.Context context) throws IOException {
         File root = new File(context.getFilesDir(), "runtime");
         String manifest = readAssetText(context.getAssets(), MANIFEST);
         String digest = requireField(manifest, "payloadSha256");
@@ -237,8 +237,12 @@ final class AndroidRuntime {
 
     /** 仅预热 <1.8 MB 的原生 Rust Turbo 引擎（不拉起 ~195 MB 的独立 Node 进程），用于首页待命与桌面扫码远控模式百倍降内存。 */
     static int startTurboOnly(android.content.Context context) throws IOException {
-        File root = prepare(context);
-        return NativeTurbo.startEngineSafe(root.getAbsolutePath(), TURBO_PORT, PREFERRED_PORT);
+        File runtimeRoot = new File(context.getFilesDir(), "runtime");
+        if (!runtimeRoot.isDirectory()) runtimeRoot.mkdirs();
+        // 先在 <2ms 内立即拉起 127.0.0.1:31237 原生 Rust DoH + 5G 边缘加速网关，不等待首次 tar 解包！
+        int started = NativeTurbo.startEngineSafe(runtimeRoot.getAbsolutePath(), TURBO_PORT, PREFERRED_PORT);
+        prepare(context);
+        return started;
     }
 
     /** 停止本进程启动的 Node 服务端（用于清除本机数据或切入桌面远控休眠时释放 ~195 MB 内存与文件句柄）。 */

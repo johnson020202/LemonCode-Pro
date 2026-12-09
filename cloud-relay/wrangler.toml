@@ -1,0 +1,21 @@
+name = "lemoncode-pro-relay"
+main = "src/worker.mjs"
+compatibility_date = "2025-02-14"
+
+routes = [
+  { pattern = "pro.doneapp.tech", custom_domain = true },
+  { pattern = "sync.doneapp.tech", custom_domain = true }
+]
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+
+[[durable_objects.bindings]]
+name = "RELAY_ROOMS"
+class_name = "RelayRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RelayRoom"]

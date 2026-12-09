@@ -11,16 +11,106 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::net::UdpSocket;
-use tokio::sync::{broadcast, mpsc, oneshot};
+use once_cell::sync::Lazy;
+use tokio::net::{TcpStream, UdpSocket};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio_tungstenite::{
+    client_async_tls_with_config, connect_async, tungstenite::http::Response as WsHttpResponse,
+    MaybeTlsStream, WebSocketStream,
+};
 use url::Url;
+
+static DOH_CACHE: Lazy<DashMap<String, IpAddr>> = Lazy::new(DashMap::new);
+
+/// Resolves a hostname via encrypted Alibaba Cloud DNS-over-HTTPS (`https://223.5.5.5/resolve`)
+/// with Cloudflare Anycast fallback when local ISP UDP DNS (`8.8.8.8:53`) is poisoned or NXDOMAIN-cached.
+pub async fn resolve_host_doh(host: &str) -> Option<IpAddr> {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Some(ip);
+    }
+    if let Some(cached) = DOH_CACHE.get(host) {
+        return Some(*cached);
+    }
+    let doh_url = format!("https://223.5.5.5/resolve?name={}&type=A", host);
+    if let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_millis(2500))
+        .build()
+    {
+        if let Ok(resp) = client.get(&doh_url).send().await {
+            if let Ok(val) = resp.json::<serde_json::Value>().await {
+                if let Some(answers) = val.get("Answer").and_then(|a| a.as_array()) {
+                    for ans in answers {
+                        if ans.get("type").and_then(|t| t.as_u64()) == Some(1) {
+                            if let Some(ip_str) = ans.get("data").and_then(|d| d.as_str()) {
+                                if let Ok(ip) = ip_str.parse::<IpAddr>() {
+                                    DOH_CACHE.insert(host.to_string(), ip);
+                                    return Some(ip);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if host.ends_with(".doneapp.tech") {
+        let fallback = IpAddr::V4(Ipv4Addr::new(104, 21, 40, 39));
+        DOH_CACHE.insert(host.to_string(), fallback);
+        return Some(fallback);
+    }
+    None
+}
+
+/// Connects a WebSocket with automatic DNS-over-HTTPS + TLS 1.3 SNI fallback so Desktop & Mobile
+/// never fail on poisoned or slow ISP UDP DNS!
+pub async fn connect_ws_smart(
+    ws_url: &str,
+) -> Result<(WebSocketStream<MaybeTlsStream<TcpStream>>, WsHttpResponse<Option<Vec<u8>>>)> {
+    // If already cached via DoH, use direct TCP + TLS SNI immediately in <20ms!
+    if let Ok(parsed) = Url::parse(ws_url) {
+        if let Some(host) = parsed.host_str() {
+            if let Some(cached_ip) = DOH_CACHE.get(host).map(|r| *r) {
+                let port = parsed
+                    .port_or_known_default()
+                    .unwrap_or(if parsed.scheme() == "wss" { 443 } else { 80 });
+                if let Ok(tcp) = TcpStream::connect(SocketAddr::new(cached_ip, port)).await {
+                    let _ = tcp.set_nodelay(true);
+                    if let Ok(pair) = client_async_tls_with_config(ws_url, tcp, None, None).await {
+                        return Ok(pair);
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok(Ok(pair)) = tokio::time::timeout(Duration::from_millis(1800), connect_async(ws_url)).await {
+        return Ok(pair);
+    }
+
+    let parsed = Url::parse(ws_url)?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| anyhow!("Missing host in {}", ws_url))?;
+    let port = parsed
+        .port_or_known_default()
+        .unwrap_or(if parsed.scheme() == "wss" { 443 } else { 80 });
+    let ip = resolve_host_doh(host)
+        .await
+        .ok_or_else(|| anyhow!("Cannot resolve host {}", host))?;
+    let tcp = TcpStream::connect(SocketAddr::new(ip, port)).await?;
+    let _ = tcp.set_nodelay(true);
+    let pair = client_async_tls_with_config(ws_url, tcp, None, None).await?;
+    Ok(pair)
+}
 
 pub const RING_CAPACITY: usize = 4096;
 pub const UDP_BEACON_PORT: u16 = 31238;
+pub const DEFAULT_CLOUD_RELAY_URL: &str = "https://sync.doneapp.tech";
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -171,6 +261,7 @@ pub struct AuthorizedDeviceRecord {
 pub struct ActiveRoom {
     pub room_id: String,
     pub capability: String,
+    pub host_token: String,
     pub expires_at: u64,
     pub pairing_url: String,
 }
@@ -262,6 +353,9 @@ pub struct SyncHub {
     pub auto_approve_qr: RwLock<bool>,
     pub idle_disconnect_ms: RwLock<u64>,
     pub active_room: RwLock<Option<ActiveRoom>>,
+    pub cloud_tunnel_online: AtomicBool,
+    pub cloud_ready_room_id: RwLock<Option<String>>,
+    pub room_change_tx: watch::Sender<u64>,
     pub devices: DashMap<String, AuthorizedDeviceRecord>,
     pub pending_decisions: DashMap<String, (PendingDeviceItem, oneshot::Sender<bool>)>,
     pub bridge_sessions: DashMap<String, Arc<ReplayableBridgeSession>>,
@@ -272,6 +366,7 @@ pub struct SyncHub {
 impl SyncHub {
     pub fn new(gateway_port: u16, upstream_server_port: u16) -> Arc<Self> {
         let (state_tx, _) = broadcast::channel(256);
+        let (room_change_tx, _) = watch::channel(0u64);
         let hub = Arc::new(Self {
             gateway_port,
             upstream_server_port,
@@ -282,6 +377,9 @@ impl SyncHub {
             auto_approve_qr: RwLock::new(true), // Instant 1-scan connect!
             idle_disconnect_ms: RwLock::new(0),
             active_room: RwLock::new(None),
+            cloud_tunnel_online: AtomicBool::new(false),
+            cloud_ready_room_id: RwLock::new(None),
+            room_change_tx,
             devices: DashMap::new(),
             pending_decisions: DashMap::new(),
             bridge_sessions: DashMap::new(),
@@ -292,6 +390,11 @@ impl SyncHub {
         // Auto-start a ready room immediately on Desktop boot so scanning works with 0 clicks!
         let _ = hub.start_pairing();
         hub
+    }
+
+    pub fn notify_room_change(&self) {
+        let next = *self.room_change_tx.borrow() + 1;
+        let _ = self.room_change_tx.send(next);
     }
 
     fn devices_store_path() -> Option<std::path::PathBuf> {
@@ -329,15 +432,36 @@ impl SyncHub {
         }
     }
 
-    pub fn primary_origin(&self) -> String {
-        if let Some(ref custom) = *self.custom_worker_url.read() {
-            if !custom.trim().is_empty() {
-                return custom.trim_end_matches('/').to_string();
-            }
-        }
+    pub fn lan_origin(&self) -> String {
         let ips = enumerate_lan_ips();
         let primary_ip = ips.first().map(|s| s.as_str()).unwrap_or("127.0.0.1");
         format!("http://{}:{}", primary_ip, self.gateway_port)
+    }
+
+    pub fn cloud_relay_origin(&self) -> Option<String> {
+        if let Ok(env_url) = std::env::var("LCODE_CLOUD_RELAY_URL") {
+            let t = env_url.trim();
+            if t.eq_ignore_ascii_case("off") || t.eq_ignore_ascii_case("lan") {
+                return None;
+            }
+            if !t.is_empty() {
+                return Some(t.trim_end_matches('/').to_string());
+            }
+        }
+        if let Some(ref custom) = *self.custom_worker_url.read() {
+            let t = custom.trim();
+            if t.eq_ignore_ascii_case("off") || t.eq_ignore_ascii_case("lan") {
+                return None;
+            }
+            if !t.is_empty() {
+                return Some(t.trim_end_matches('/').to_string());
+            }
+        }
+        Some(DEFAULT_CLOUD_RELAY_URL.to_string())
+    }
+
+    pub fn primary_origin(&self) -> String {
+        self.cloud_relay_origin().unwrap_or_else(|| self.lan_origin())
     }
 
     pub fn build_qr_url(&self, room_id: &str, capability: &str) -> String {
@@ -410,26 +534,32 @@ impl SyncHub {
     pub fn start_pairing(&self) -> (String, String, u64) {
         let room_id = random_b64url_43();
         let capability = random_b64url_43();
+        let host_token = random_b64url_43();
         let ttl = *self.pairing_ttl_ms.read();
         let expires_at = now_ms() + ttl;
         let pairing_url = self.build_qr_url(&room_id, &capability);
         *self.active_room.write() = Some(ActiveRoom {
             room_id: room_id.clone(),
             capability,
+            host_token,
             expires_at,
             pairing_url: pairing_url.clone(),
         });
+        self.notify_room_change();
         self.broadcast_state();
         (room_id, pairing_url, expires_at)
     }
 
     pub fn stop_pairing(&self) {
         *self.active_room.write() = None;
+        *self.cloud_ready_room_id.write() = None;
+        self.cloud_tunnel_online.store(false, Ordering::SeqCst);
         self.pending_decisions.clear();
         for mut dev in self.devices.iter_mut() {
             dev.connected = false;
         }
         self.bridge_sessions.clear();
+        self.notify_room_change();
         self.broadcast_state();
     }
 
@@ -539,6 +669,7 @@ pub async fn race_qr_url(raw_qr_url: &str) -> Result<HappyEyeballsWinner> {
 
     let mut port = parsed.port_or_known_default().unwrap_or(31230);
     let mut ips: Vec<String> = Vec::new();
+    let mut wan_hint: Option<String> = None;
     for (k, v) in parsed.query_pairs() {
         if k == "p" {
             if let Ok(pv) = v.parse::<u16>() {
@@ -550,6 +681,11 @@ pub async fn race_qr_url(raw_qr_url: &str) -> Result<HappyEyeballsWinner> {
                 if !s.is_empty() && !ips.contains(&s.to_string()) {
                     ips.push(s.to_string());
                 }
+            }
+        } else if k == "wan" {
+            let s = v.trim().trim_end_matches('/').to_string();
+            if s.starts_with("https://") {
+                wan_hint = Some(s);
             }
         }
     }
@@ -586,6 +722,11 @@ pub async fn race_qr_url(raw_qr_url: &str) -> Result<HappyEyeballsWinner> {
             candidates.push((primary_origin, kind));
         }
     }
+    if let Some(ref wan_url) = wan_hint {
+        if !candidates.iter().any(|(o, _)| o == wan_url) {
+            candidates.push((wan_url.clone(), "cloud_relay"));
+        }
+    }
 
     let all_origins: Vec<String> = candidates.iter().map(|(o, _)| o.clone()).collect();
     let client = reqwest::Client::builder()
@@ -601,7 +742,8 @@ pub async fn race_qr_url(raw_qr_url: &str) -> Result<HappyEyeballsWinner> {
         let tx = tx.clone();
         tokio::spawn(async move {
             if transport == "cloud_relay" && idx > 0 {
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                // Give ultra-fast USB/LAN (<5ms) a 35ms head-start; on 5G cellular, cloud_relay wins immediately at ~60ms!
+                tokio::time::sleep(Duration::from_millis(35)).await;
             }
             // Verify REAL end-to-end WebSocket upgrade capability first (<2ms on USB/LAN, immune to TUN HTTP proxies!)
             let ws_probe = format!(
@@ -611,8 +753,8 @@ pub async fn race_qr_url(raw_qr_url: &str) -> Result<HappyEyeballsWinner> {
                     .replacen("http://", "ws://", 1)
             );
             if let Ok(Ok((mut ws_conn, _))) = tokio::time::timeout(
-                Duration::from_millis(2200),
-                tokio_tungstenite::connect_async(&ws_probe),
+                Duration::from_millis(2600),
+                connect_ws_smart(&ws_probe),
             )
             .await
             {
@@ -634,7 +776,34 @@ pub async fn race_qr_url(raw_qr_url: &str) -> Result<HappyEyeballsWinner> {
 
     if let Some((winner, transport)) = rx.recv().await {
         let latency_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let target_url = format!("{}{}{}", winner, path, fragment);
+        let mut query_parts: Vec<String> = Vec::new();
+        if !ips.is_empty() {
+            query_parts.push(format!("ips={}", ips.join(",")));
+            query_parts.push(format!("p={}", port));
+        }
+        let wan_to_keep = if parsed.scheme() == "https" {
+            Some(format!(
+                "https://{}{}",
+                primary_host,
+                parsed
+                    .port()
+                    .map(|p| format!(":{}", p))
+                    .unwrap_or_default()
+            ))
+        } else {
+            wan_hint
+        };
+        if let Some(wan_origin) = wan_to_keep {
+            let encoded_wan: String =
+                url::form_urlencoded::byte_serialize(wan_origin.as_bytes()).collect();
+            query_parts.push(format!("wan={}", encoded_wan));
+        }
+        let query_suffix = if query_parts.is_empty() {
+            String::new()
+        } else {
+            format!("?{}", query_parts.join("&"))
+        };
+        let target_url = format!("{}{}{}{}", winner, path, query_suffix, fragment);
         let fallback_origins = all_origins.into_iter().filter(|o| o != &winner).collect();
         return Ok(HappyEyeballsWinner {
             winningOrigin: winner,

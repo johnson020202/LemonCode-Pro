@@ -223,3 +223,7 @@ nul
 
 # macOS 索引标记
 .metadata_never_index
+
+# Cloudflare 5G Edge Relay staged web assets
+cloud-relay/public/
+cloud-relay/.wrangler/
