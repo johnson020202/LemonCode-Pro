@@ -10,7 +10,7 @@ export type ConversationAssistantWorkRenderItem = { kind: "row"; key: string; ro
 export const ENABLE_EXPLORE_TOOL_CALL_GROUPING = true;
 export { ENABLE_CUA_TOOL_CALL_GROUPING } from "@/v4/conversationCuaGroups.js";
 export const ENABLE_TERMINAL_TOOL_CALL_GROUPING = true;
-export const ENABLE_CHANGES_TOOL_CALL_GROUPING = false;
+export const ENABLE_CHANGES_TOOL_CALL_GROUPING = true;
 interface ConversationAssistantWorkRenderOptions {
     stageTailIsRunning?: boolean;
     enableCuaGrouping?: boolean;
@@ -184,8 +184,9 @@ export function buildAssistantWorkRenderItems(rows: readonly AssistantWorkRow[],
     const enableTerminalGrouping = options?.enableTerminalGrouping ?? ENABLE_TERMINAL_TOOL_CALL_GROUPING;
     const enableChangesGrouping = options?.enableChangesGrouping ?? ENABLE_CHANGES_TOOL_CALL_GROUPING;
     const visibleRows = rows.filter((row) => {
-        if (row.kind === "reasoning" &&
-            !isConversationReasoningRowVisible(row.rowId, reasoningVisibility)) {
+        // Antigravity Mode: never scatter consecutive individual `ReasoningRow` items across the timeline;
+        // reasoning is consolidated into the Antigravity Execution Card focus & single merged drawer!
+        if (row.kind === "reasoning") {
             return false;
         }
         return !shouldDeferUnclassifiedShellToolCall(row);

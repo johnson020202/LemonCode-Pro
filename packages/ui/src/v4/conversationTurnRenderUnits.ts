@@ -173,7 +173,7 @@ function materializeDraftUnit(draft: DraftTurnRenderUnit, index: number, total: 
     const actionAssistantTextRow = assistantTextRows.find((row) => row.actions?.canFork === true || row.actions?.canRetry === true);
     const lastFlowRow = flowRows.at(-1);
     const latestAssistantTextRow = actionAssistantTextRow ??
-        (!isRunning && lastFlowRow && isAssistantTextRow(lastFlowRow) ? lastFlowRow : undefined);
+        (lastFlowRow && isAssistantTextRow(lastFlowRow) ? lastFlowRow : undefined);
     const workDurationMs = resolveConversationTurnWorkDurationMs(draft.header, options, isRunning);
     const workStatus = resolveConversationTurnWorkStatus(draft.header, bodyRows, isRunning, workDurationMs, isInterrupted);
     const browserTurnEndRowIds = new Set(browserTurnEndRows.map((row) => row.rowId));
@@ -232,31 +232,17 @@ function shouldKeepRenderUnit(unit: ConversationTurnRenderUnit): boolean {
         unit.workflowLaunch !== undefined ||
         unit.isRunning);
 }
-function normalizeRenderUnitPosition(unit: ConversationTurnRenderUnit, index: number, total: number, options: BuildConversationTurnRenderUnitsOptions): ConversationTurnRenderUnit {
+function normalizeRenderUnitPosition(unit: ConversationTurnRenderUnit, index: number, total: number, _options: BuildConversationTurnRenderUnitsOptions): ConversationTurnRenderUnit {
     const isLastTurn = index === total - 1;
-    const forceOpenHistory = shouldForceOpenAbnormalHistory(unit.header, options.sessionPhase);
-    const assistantHistoryDefaultOpen = unit.workSegments && unit.workSegments.length > 0
-        ? !unit.timelineOnly &&
-            (forceOpenHistory ||
-                (isLastTurn && unit.workSegments.at(-1)?.workStatus?.state === "running") ||
-                (unit.workSegments.length === 1 &&
-                    unit.latestAssistantTextRow === undefined &&
-                    unit.assistantWorkRows.length > 0))
-        : !unit.timelineOnly &&
-            (forceOpenHistory ||
-                (isLastTurn && unit.workStatus?.state === "running") ||
-                (unit.latestAssistantTextRow === undefined && unit.assistantWorkRows.length > 0));
-    const workSegments = unit.workSegments?.map((segment, segmentIndex, segments) => segmentIndex === segments.length - 1
-        ? {
-            ...segment,
-            assistantHistoryDefaultOpen: !unit.timelineOnly &&
-                (forceOpenHistory ||
-                    (isLastTurn && segment.workStatus?.state === "running") ||
-                    (segments.length === 1 &&
-                        unit.latestAssistantTextRow === undefined &&
-                        segment.assistantWorkRows.length > 0)),
-        }
-        : segment);
+    const needsApproval = unit.assistantWorkRows.some((r) => r.kind === "toolCall" && r.status === "pendingApproval");
+    const assistantHistoryDefaultOpen = !unit.timelineOnly && needsApproval;
+    const workSegments = unit.workSegments?.map((segment) => {
+        const segApproval = segment.assistantHistoryRows.some((r) => r.kind === "toolCall" && r.status === "pendingApproval");
+        const segOpen = !unit.timelineOnly && segApproval;
+        return segment.assistantHistoryDefaultOpen === segOpen
+            ? segment
+            : { ...segment, assistantHistoryDefaultOpen: segOpen };
+    });
     if (unit.isLastTurn === isLastTurn &&
         unit.assistantHistoryDefaultOpen === assistantHistoryDefaultOpen &&
         workSegments?.at(-1)?.assistantHistoryDefaultOpen ===

@@ -32,7 +32,7 @@ import { readAssistantFeedback } from "@/v4/ConversationRowView.js";
 import type { AssistantFeedbackHandler, EditWorkspaceRewindAvailability } from "@/v4/ConversationRowView.js";
 import { isConversationReasoningRowVisible, type ConversationRowRenderContext } from "@/v4/conversationRowContext.js";
 import type { AssistantWorkRow, ConversationTurnFlowItem, ConversationTurnRenderUnit, ConversationTurnWorkSegment } from "@/v4/conversationTurnRenderUnits.js";
-import { formatConversationWorkDuration } from "@/v4/conversationWorkDuration.js";
+import { AntigravityExecutionCard, MergedReasoningDrawer } from "@/v4/AntigravityExecutionCard.js";
 import { ConversationTurnRow, resolveAssistantCopyText } from "@/v4/ConversationTurnRow.js";
 import { ConversationHookDetailsAction } from "@/v4/ConversationHookDetailsAction.js";
 import { toolCallRowToLegacyNode } from "@/v4/toolCallRowAdapter.js";
@@ -120,17 +120,19 @@ function ConversationAssistantWorkItems({ rows, context, stageTailIsRunning = fa
         rows,
         showReasoning,
     ]);
-    if (items.length === 0) {
+    const hasReasoning = useMemo(() => rows.some((r) => r.kind === "reasoning" && r.text.trim().length > 0), [rows]);
+    if (items.length === 0 && !hasReasoning) {
         return null;
     }
-    const content = (<div className="flex flex-col gap-4">
+    const content = (<div className="flex flex-col gap-3">
+      {hasReasoning ? <MergedReasoningDrawer rows={rows} defaultOpen={items.length === 0}/> : null}
       {items.map((item) => item.kind === "row" ? (<ConversationTurnRow key={item.key} row={item.row} context={context} hideAssistantActions={item.row.kind === "assistantText"} assistantCodeCommentProjectionEnabled={assistantCodeCommentProjectionEnabled}/>) : item.kind === "agentToolCall" ? (<ConversationAgentToolCallRow key={item.key} item={item} context={context}/>) : item.kind === "exploreGroup" ? (<ConversationExploreGroupRow key={item.key} item={item} context={context}/>) : (<ConversationToolGroupRow key={item.key} item={item} context={context}/>))}
     </div>);
     if (!historyContainer) {
         return content;
     }
     return (<CollapsibleContent data-testid={testId(TID_CHAT_ASSISTANT_HISTORY_CONTENT, historyContainer.chunkKey)} data-history-open={String(historyContainer.open)}>
-      <div className="pt-5">{content}</div>
+      <div className="pt-3">{content}</div>
     </CollapsibleContent>);
 }
 function resolveCronAutomationTurnCards(rows: readonly AssistantWorkRow[]): CronAutomationTurnCard[] {
@@ -224,23 +226,7 @@ function OffPeakTurnCards({ cards, context, }: { cards: readonly OffPeakTurnCard
     </div>);
 }
 function AssistantHistoryStatus({ segment, open, }: { segment: ConversationTurnWorkSegment; open: boolean; }) {
-    const { intl, locale } = useLCodeIntl();
-    const durationLabel = formatConversationWorkDuration(segment.workStatus?.durationMs, intl, locale);
-    const label = segment.workStatus?.state === "interrupted"
-        ? intl.formatMessage({ id: "chat.history.stopped" })
-        : segment.workStatus?.state === "running"
-            ? intl.formatMessage({ id: "chat.history.workingFor" }, { duration: durationLabel ?? "" })
-            : durationLabel
-                ? intl.formatMessage({ id: "chat.history.workedFor" }, { duration: durationLabel })
-                : intl.formatMessage({ id: "chat.history.worked" });
-    return (<div className="flex w-full border-b border-[var(--color-border)]/50 pb-2">
-      <CollapsibleTrigger asChild>
-        <button type="button" data-testid={testId(TID_CHAT_ASSISTANT_HISTORY_TRIGGER, segment.key)} data-history-open={String(open)} className="group/history-message inline-flex max-w-full items-center gap-2 text-left text-ui-base text-foreground-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-input-border-focused)]">
-          <span className="truncate">{label}</span>
-          {!segment.assistantHistoryDefaultOpen ? (<ChevronRightIcon aria-hidden className={cn("size-4 shrink-0 text-[var(--color-foreground-subtlest)] opacity-70 transition-transform", open ? "rotate-90" : "rotate-0")}/>) : null}
-        </button>
-      </CollapsibleTrigger>
-    </div>);
+    return <AntigravityExecutionCard segment={segment} open={open}/>;
 }
 function ConversationWorkSegmentFlow({ segment, context, onFork, onRetry, onEdit, editWorkspaceRewindAvailability, assistantCopyText, assistantPreviewCards, assistantPreviewCardsAutoOpenKey, assistantCodeCommentCards, assistantCodeCommentProjectionEnabled, canForkLatestAssistant, canRetryLatestAssistant, shareSelectionToggle, shareSelectionRowId, }: {
     segment: ConversationTurnWorkSegment;
@@ -261,13 +247,15 @@ function ConversationWorkSegmentFlow({ segment, context, onFork, onRetry, onEdit
 }) {
     const [historyOpen, setHistoryOpen] = useState(segment.assistantHistoryDefaultOpen);
     useEffect(() => {
-        setHistoryOpen(segment.assistantHistoryDefaultOpen);
+        if (segment.assistantHistoryDefaultOpen) {
+            setHistoryOpen(true);
+        }
     }, [segment.assistantHistoryDefaultOpen, segment.key]);
     const shouldShowHistoryStatus = segment.workStatus !== undefined;
     const firstAssistantFlowItemIndex = segment.flowItems.findIndex((item) => item.kind !== "userInput");
     let historyChunkIndex = 0;
-    const open = segment.assistantHistoryDefaultOpen ? true : historyOpen;
-    return (<Collapsible open={open} onOpenChange={segment.assistantHistoryDefaultOpen ? undefined : setHistoryOpen} className="history-message flex flex-col [&>*+*:not([data-slot='collapsible-content'])]:mt-5">
+    const open = historyOpen;
+    return (<Collapsible open={open} onOpenChange={setHistoryOpen} className="history-message flex flex-col [&>*+*:not([data-slot='collapsible-content'])]:mt-4">
       {segment.flowItems.map((item, index) => {
             const stageTailIsRunning = segment.workStatus?.state === "running" &&
                 index === segment.flowItems.length - 1 &&

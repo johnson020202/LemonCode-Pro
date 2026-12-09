@@ -1,4 +1,4 @@
-// LemonCode Pro v6.2.1 — Global 5G / WAN Anycast Edge Relay (Cloudflare Worker + Durable Objects)
+// LemonCode Pro v6.3.0 — Global 5G / WAN Anycast Edge Relay (Cloudflare Worker + Durable Objects)
 // - Enables zero-config 5G / 4G cellular & cross-network QR code remote development from anywhere on Earth
 // - Desktop makes outbound-only TLS 1.3 WSS connections (`/ws/host-ctl` + `/ws/host-bridge`), requiring 0 public IP or port-forwarding
 // - Zero-copy raw binary + text WebSocket passthrough directly into Desktop's 4096-frame Ring-Replay & 0ms Epoch Takeover engine
@@ -338,7 +338,7 @@ export default {
         {
           ok: true,
           engine: "lemoncode-pro-edge-relay",
-          version: "6.2.1",
+          version: "6.3.0",
           mode: "5g-wan-lan-hybrid",
           colo: request.cf?.colo || "edge",
         },

@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DIST_DIR="${ROOT_DIR}/dist/windows"
-PKG_NAME="LemonCode-Pro-v6.2.1-windows-x64"
+PKG_NAME="LemonCode-Pro-v6.3.0-windows-x64"
 STAGE_DIR="${DIST_DIR}/${PKG_NAME}"
 ZIP_OUT="${DIST_DIR}/${PKG_NAME}.zip"
 
@@ -25,7 +25,7 @@ echo "[3/4] Staging standalone Desktop runtime..."
 node "${ROOT_DIR}/scripts/stage-desktop-runtime.mjs" "${STAGE_DIR}/runtime"
 
 cat > "${STAGE_DIR}/README-Windows.txt" <<'EOF'
-LemonCode Pro v6.2.1 (Windows x64 Native Edition)
+LemonCode Pro v6.3.0 (Windows x64 Native Edition)
 =================================================
 1. 零 Electron 膨胀：原生 Win32 启动器 + Rust Turbo 极速引擎 + WebView2/Edge 独立窗口。
 2. 环境要求：Windows 10 / 11 x64（系统自带 Microsoft Edge / WebView2）以及 Node.js 22+（或将 node.exe 放入本目录同级）。

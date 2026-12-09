@@ -15,7 +15,7 @@ import type { ConversationCuaGroupRenderItem } from "@/v4/conversationCuaGroups.
 import { buildConversationTurnRenderUnits, type ConversationTurnRenderUnit } from "@/v4/conversationTurnRenderUnits.js";
 import type { AssistantWorkRow, ConversationTurnFlowItem } from "@/v4/conversationTurnFlowItems.js";
 import type { ConversationTurnWorkSegment } from "@/v4/conversationTurnWorkSegments.js";
-import { formatConversationWorkDuration } from "@/v4/conversationWorkDuration.js";
+import { AntigravityExecutionCard, MergedReasoningDrawer } from "@/v4/AntigravityExecutionCard.js";
 import { normalizeConversationShareMarkdown } from "@/v4/conversationShareMarkdown.js";
 import { resolveToolCallIdentity } from "@/lib/toolIdentity.js";
 import { DEFAULT_CODE_PREVIEW_SETTINGS, type CodePreviewSettings } from "@/lib/codePreviewSettings.js";
@@ -360,14 +360,16 @@ function ReadonlyAssistantWorkItems({ rows, stageTailIsRunning, theme, codePrevi
     labels: ReadonlyLabels;
     onOpenExternalUrl: (url: string) => void;
 }) {
-    const items = useMemo(() => buildAssistantWorkRenderItems(rows, { messageStreamShowReasoning: true }, {
+    const items = useMemo(() => buildAssistantWorkRenderItems(rows, { messageStreamShowReasoning: false }, {
         stageTailIsRunning,
         enableCuaGrouping: true,
         enableExploreGrouping: true,
         enableTerminalGrouping: true,
-        enableChangesGrouping: false,
+        enableChangesGrouping: true,
     }), [rows, stageTailIsRunning]);
-    return (<div className="flex flex-col gap-4" data-conversation-share-work-items>
+    const hasReasoning = useMemo(() => rows.some((r) => r.kind === "reasoning" && r.text.trim().length > 0), [rows]);
+    return (<div className="flex flex-col gap-3" data-conversation-share-work-items>
+      {hasReasoning ? <MergedReasoningDrawer rows={rows} defaultOpen={items.length === 0}/> : null}
       {items.map((item) => {
             if (item.kind === "row") {
                 return renderReadonlyRow(item.row, theme, codePreviewSettings, artifactUrls, artifactNames, labels, onOpenExternalUrl);
@@ -379,24 +381,8 @@ function ReadonlyAssistantWorkItems({ rows, stageTailIsRunning, theme, codePrevi
         })}
     </div>);
 }
-function ReadonlyHistoryStatus({ segment, open, labels, locale, }: { segment: ConversationTurnWorkSegment; open: boolean; labels: ReadonlyLabels; locale: Locale; }) {
-    const { intl } = useLCodeIntl();
-    const duration = formatConversationWorkDuration(segment.workStatus?.durationMs, intl, locale);
-    const label = segment.workStatus?.state === "interrupted"
-        ? intl.formatMessage({ id: "chat.history.stopped" })
-        : segment.workStatus?.state === "running"
-            ? intl.formatMessage({ id: "chat.history.workingFor" }, { duration: duration ?? "" })
-            : duration
-                ? intl.formatMessage({ id: "chat.history.workedFor" }, { duration })
-                : labels.history;
-    return (<div className="flex w-full border-b border-border/50 pb-2">
-      <CollapsibleTrigger asChild>
-        <button type="button" data-conversation-share-history-trigger="true" data-history-open={String(open)} className="group/history-message inline-flex max-w-full items-center gap-2 text-left text-ui-base text-foreground-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-input-border-focused">
-          <span className="truncate">{label}</span>
-          {!segment.assistantHistoryDefaultOpen ? (<ChevronRightIcon aria-hidden="true" className={`size-4 shrink-0 text-foreground-subtlest opacity-70 transition-transform ${open ? "rotate-90" : "rotate-0"}`}/>) : null}
-        </button>
-      </CollapsibleTrigger>
-    </div>);
+function ReadonlyHistoryStatus({ segment, open, locale, }: { segment: ConversationTurnWorkSegment; open: boolean; labels: ReadonlyLabels; locale: Locale; }) {
+    return <AntigravityExecutionCard segment={segment} open={open} localeOverride={locale} isShareReadonly/>;
 }
 function ReadonlyCuaGroup({ item, theme, codePreviewSettings, artifactUrls, artifactNames, labels, onOpenExternalUrl, }: {
     item: ConversationCuaGroupRenderItem;
@@ -421,13 +407,15 @@ function ReadonlySegment({ segment, locale, theme, codePreviewSettings, artifact
 }) {
     const [historyOpen, setHistoryOpen] = useState(segment.assistantHistoryDefaultOpen);
     useEffect(() => {
-        setHistoryOpen(segment.assistantHistoryDefaultOpen);
+        if (segment.assistantHistoryDefaultOpen) {
+            setHistoryOpen(true);
+        }
     }, [segment.assistantHistoryDefaultOpen, segment.key]);
     const hasHistory = segment.flowItems.some((item) => item.kind === "assistantHistory" ||
         (item.kind === "cuaGroup" && item.flowKind === "assistantHistory"));
-    const open = segment.assistantHistoryDefaultOpen || historyOpen;
+    const open = historyOpen;
     const firstAssistantFlowItemIndex = segment.flowItems.findIndex((flowItem) => flowItem.kind !== "userInput");
-    return (<Collapsible open={open} onOpenChange={segment.assistantHistoryDefaultOpen ? undefined : setHistoryOpen} className="history-message flex flex-col [&>*+*:not([data-slot='collapsible-content'])]:mt-5">
+    return (<Collapsible open={open} onOpenChange={setHistoryOpen} className="history-message flex flex-col [&>*+*:not([data-slot='collapsible-content'])]:mt-4">
       {segment.flowItems.map((item: ConversationTurnFlowItem, index) => {
             let content: ReactNode;
             if (item.kind === "userInput") {
