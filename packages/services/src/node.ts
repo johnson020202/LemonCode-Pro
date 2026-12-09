@@ -172,6 +172,8 @@ import { resolveLCodeAgentPresentationSurface } from "./lcode-agent/lcodeAgentPr
 import { createLCodeTaskServiceAdapter } from "./lcode-agent/lcodeTaskServiceAdapter.js";
 import { createLCodeSessionService } from "./lcode-session/lcodeSessionService.js";
 import { createLCodeTaskIndexSyncer } from "./lcode-agent/lcodeTaskIndexSyncer.js";
+import { IWindowControllerService } from "./window-controller/windowController.js";
+import { createLocalWindowControllerService } from "./window-controller/createLocalWindowControllerService.js";
 import { TaskIndexRepo } from "./session/taskIndexRepo.js";
 import type { SessionMessageSendRequested } from "#src/session/sessionMailbox.js";
 import { createFileWatcherService } from "./fileWatcher/fileWatcherService.js";
@@ -1347,7 +1349,18 @@ export function createLocalServices(options: {
     providerConnectivityAgentService = lcodeAgentService;
     hasActiveTurnRef = () => lcodeAgentService.hasActiveCuaOperationTurn();
     const taskIndexRepo = new TaskIndexRepo();
-    const lcodeTaskIndexSyncer = createLCodeTaskIndexSyncer({ agentService: lcodeAgentService, taskIndexRepo, });
+    let windowControllerNotifier: (() => void) | null = null;
+    const lcodeTaskIndexSyncer = createLCodeTaskIndexSyncer({
+        agentService: lcodeAgentService,
+        taskIndexRepo,
+        onGlobalTaskActivity: (event) => {
+            windowControllerNotifier?.();
+            void broadcastService.send({
+                channel: "lcode:task-activity",
+                payload: event,
+            }).catch(() => {});
+        },
+    });
     const defaultCuaProductMcpServerResolver = createDynamicCuaProductMcpServerResolver({
         isPluginEnabled: (context) => isCuaEnabledForContext(context),
         getResolver: async () => {
@@ -1403,6 +1416,8 @@ export function createLocalServices(options: {
         cuaProductMcpServerResolver,
         resolveWorkspaceSourceFolders,
     });
+    const windowControllerService = createLocalWindowControllerService({ lcodeTaskService });
+    windowControllerNotifier = windowControllerService.notifyTaskListActivity;
     const oauthService = createOAuthService(credentialService, { apiClient, onProviderLogout: handleOAuthProviderLogout, });
     const lcodeJwtLogoutLogger = createServiceLogger("lcode-jwt-logout");
     lcodeJwtLogoutHandlerRef.current = (input, headers) => {
@@ -1482,6 +1497,7 @@ export function createLocalServices(options: {
         .register(IOnboardingRecordService, onboardingRecordService)
         .register(ICredentialService, credentialService)
         .register(IBroadcastService, broadcastService)
+        .register(IWindowControllerService, windowControllerService)
         .register(ILCodeTaskService, lcodeTaskService)
         .register(ILCodeAgentService, lcodeAgentService)
         .register(ILCodeSessionService, lcodeSessionService)

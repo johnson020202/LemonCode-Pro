@@ -45,18 +45,31 @@ fn main() {
     let mut server_child: Option<Child> = None;
     let mut turbo_child: Option<Child> = None;
 
+    let pro_base_opt = std::env::var("USERPROFILE")
+        .ok()
+        .map(|u| PathBuf::from(u).join(".lemoncode-pro"));
+    let default_ws_opt = pro_base_opt
+        .as_ref()
+        .map(|b| b.join(".lcode").join("workspace").join("default"));
+    if let Some(ref ws) = default_ws_opt {
+        let _ = std::fs::create_dir_all(ws);
+    }
+
     if TcpStream::connect(("127.0.0.1", UPSTREAM_PORT)).is_err() && entry_mjs.exists() {
         let node_bin = resolve_node_exe(&exe_dir);
         let mut scmd = Command::new(node_bin);
         scmd.arg(&entry_mjs)
-            .current_dir(&runtime_dir)
+            .current_dir(default_ws_opt.as_ref().unwrap_or(&runtime_dir))
             .env("LCODE_SERVER_PORT", UPSTREAM_PORT.to_string())
             .env("LCODE_TURBO_PORT", GATEWAY_PORT.to_string())
             .env("LCODE_ANDROID_RUNTIME_ROOT", &runtime_dir)
             .env("LCODE_WEB_STATIC_ROOT", &www_dir);
-        if let Ok(user_profile) = std::env::var("USERPROFILE") {
-            let pro_base = PathBuf::from(user_profile).join(".lemoncode-pro");
-            scmd.env("LCODE_DATA_BASE_DIR", &pro_base);
+        if let Some(ref pro_base) = pro_base_opt {
+            scmd.env("LCODE_DATA_BASE_DIR", pro_base);
+            scmd.env("LCODE_DESKTOP_HOME_DIR", pro_base);
+        }
+        if let Some(ref ws) = default_ws_opt {
+            scmd.env("LCODE_SERVER_WORKSPACE", ws);
         }
         #[cfg(target_os = "windows")]
         scmd.creation_flags(CREATE_NO_WINDOW);
@@ -72,6 +85,9 @@ fn main() {
             "--upstream-port",
             &UPSTREAM_PORT.to_string(),
         ]);
+        if let Some(ref pro_base) = pro_base_opt {
+            tcmd.env("LCODE_DATA_BASE_DIR", pro_base);
+        }
         #[cfg(target_os = "windows")]
         tcmd.creation_flags(CREATE_NO_WINDOW);
         turbo_child = tcmd.spawn().ok();

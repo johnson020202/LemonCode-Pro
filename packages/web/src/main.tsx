@@ -129,6 +129,7 @@ interface WebBootstrapResult {
     wsUrl: string;
     initialWorkspaceAbsPath?: string;
     initialWorkspaceIdentity?: string;
+    initialWorkspacePurpose?: "conversation" | "project";
     initialTaskId?: string;
     restoreSession?: boolean;
     allowOpenWorkspace?: boolean;
@@ -509,7 +510,11 @@ async function resolveWebBootstrap(): Promise<WebBootstrapResult> {
             return { wsUrl };
         }
         const serverInfo = (await response.json()) as Partial<ServerRemoteInfo>;
-        const workspace = Array.isArray(serverInfo.workspaces) ? serverInfo.workspaces[0] : undefined;
+        const rawWorkspace = Array.isArray(serverInfo.workspaces) ? serverInfo.workspaces[0] : undefined;
+        const normalizedPath = rawWorkspace?.path?.replace(/\\/g, "/") ?? "";
+        const isInternalRuntimeDir = normalizedPath.endsWith("/Contents/Resources/runtime");
+        const workspace = isInternalRuntimeDir ? undefined : rawWorkspace;
+        const isDefaultConversationWorkspace = normalizedPath.endsWith("/.lcode/workspace/default");
         const taskId = params.get("task")?.trim();
         return {
             wsUrl,
@@ -517,6 +522,7 @@ async function resolveWebBootstrap(): Promise<WebBootstrapResult> {
             ...(workspace?.workspaceIdentity
                 ? { initialWorkspaceIdentity: workspace.workspaceIdentity }
                 : {}),
+            ...(isDefaultConversationWorkspace ? { initialWorkspacePurpose: "conversation" as const } : {}),
             ...(taskId && /^[A-Za-z0-9_-]{1,200}$/u.test(taskId) ? { initialTaskId: taskId } : {}),
         };
     }
@@ -553,7 +559,7 @@ function getWebPlatform(): IPlatformService {
     cachedWebPlatform ??= createWebPlatform();
     return cachedWebPlatform;
 }
-function buildAppShellElement(services: WebServices, bootstrap: Pick<WebBootstrapResult, "initialWorkspaceAbsPath" | "initialWorkspaceIdentity" | "initialTaskId" | "restoreSession" | "allowOpenWorkspace">, navigationStorageKey?: string) {
+function buildAppShellElement(services: WebServices, bootstrap: Pick<WebBootstrapResult, "initialWorkspaceAbsPath" | "initialWorkspaceIdentity" | "initialWorkspacePurpose" | "initialTaskId" | "restoreSession" | "allowOpenWorkspace">, navigationStorageKey?: string) {
     const platform = getWebPlatform();
     const isDesktop = isTurboDesktopRuntime();
     const ua = navigator.userAgent || "";
@@ -561,7 +567,7 @@ function buildAppShellElement(services: WebServices, bootstrap: Pick<WebBootstra
     const isWin = isDesktop && ua.includes("Windows");
     return (<AppErrorBoundary isDesktop={isDesktop} isMacDesktop={isMac} isWindowsDesktop={isWin}>
       <LCodeIntlProvider settingService={services.settingService} broadcastService={services.broadcastService}>
-        <Root services={services} platform={platform} isDesktop={isDesktop} isMacDesktop={isMac} isWindowsDesktop={isWin} initialWorkspaceAbsPath={bootstrap.initialWorkspaceAbsPath} initialWorkspaceIdentity={bootstrap.initialWorkspaceIdentity} initialTaskId={bootstrap.initialTaskId} restoreSession={bootstrap.restoreSession} navigationStorageKey={navigationStorageKey} allowOpenWorkspace={bootstrap.allowOpenWorkspace ?? true} preferDirectoryBrowser={!isDesktop} supportsEmbeddedBrowser={false} allowRemoteWorkspace={false}/>
+        <Root services={services} platform={platform} isDesktop={isDesktop} isMacDesktop={isMac} isWindowsDesktop={isWin} initialWorkspaceAbsPath={bootstrap.initialWorkspaceAbsPath} initialWorkspaceIdentity={bootstrap.initialWorkspaceIdentity} initialWorkspacePurpose={bootstrap.initialWorkspacePurpose} initialTaskId={bootstrap.initialTaskId} restoreSession={bootstrap.restoreSession} navigationStorageKey={navigationStorageKey} allowOpenWorkspace={bootstrap.allowOpenWorkspace ?? true} preferDirectoryBrowser={!isDesktop} supportsEmbeddedBrowser={false} allowRemoteWorkspace={false}/>
       </LCodeIntlProvider>
     </AppErrorBoundary>);
 }
@@ -582,7 +588,7 @@ function MobilePairingGate({ route }: { route: PairingDeepLinkRoute; }) {
                     window.localStorage?.getItem("lcode:mirror-default-workspace") ||
                     undefined)
                 : undefined;
-            return buildAppShellElement(services, hintedWorkspace ? { initialWorkspaceAbsPath: hintedWorkspace } : {}, navigationStorageKey);
+            return buildAppShellElement(services, hintedWorkspace ? { initialWorkspaceAbsPath: hintedWorkspace, initialWorkspacePurpose: "conversation" } : {}, navigationStorageKey);
         }}/>);
 }
 function installLocalWebSocketAutoReconnect(wsUrl: string, onReconnectReady: (nextSocket: WebSocket, bindClose: (closeHandler: () => void) => void) => void): { onInitialClose: () => void; } {

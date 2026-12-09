@@ -221,6 +221,61 @@ function RootInner({ services, platform, initialWorkspaceAbsPath, unavailableWor
     const addTab = useTabStore((state) => state.addTab);
     const activateTabByPath = useTabStore((state) => state.activateTabByPath);
     const tabStoreApi = useTabStoreApi();
+    // Real-time bi-directional cross-client sync (Desktop <-> Mobile 5G):
+    // Whenever ANY client creates or updates a conversation in any workspace, immediately ensure that
+    // workspace tab exists, refresh its sidebar task list, and live-follow newly started tasks when idle!
+    useEffect(() => {
+        const disposable = services.broadcastService.onMessage((message) => {
+            if (message.channel !== "lcode:task-activity") {
+                return;
+            }
+            const payload = message.payload as {
+                workspacePath?: unknown;
+                workspaceIdentity?: unknown;
+                taskId?: unknown;
+                reason?: unknown;
+                status?: unknown;
+            } | null;
+            const wsPath = typeof payload?.workspacePath === "string" ? payload.workspacePath.trim() : "";
+            if (!wsPath) {
+                return;
+            }
+            const wsIdentity = typeof payload?.workspaceIdentity === "string" && payload.workspaceIdentity.trim()
+                ? payload.workspaceIdentity.trim()
+                : undefined;
+            const taskId = typeof payload?.taskId === "string" && payload.taskId.trim() ? payload.taskId.trim() : undefined;
+            const reason = typeof payload?.reason === "string" ? payload.reason : "";
+            const status = typeof payload?.status === "string" ? payload.status : "";
+            const tabState = tabStoreApi.getState();
+            const normalizedTarget = wsPath.replace(/\\/g, "/").replace(/\/+$/, "");
+            const alreadyHasTab = tabState.tabs.some((tab) => isWorkspaceTab(tab) &&
+                tab.workspacePath.replace(/\\/g, "/").replace(/\/+$/, "") === normalizedTarget &&
+                (tab.workspaceIdentity?.trim() || undefined) === wsIdentity);
+            if (!alreadyHasTab) {
+                const isDefaultConv = normalizedTarget.endsWith("/.lcode/workspace/default");
+                addTab(wsPath, {
+                    ...(wsIdentity ? { workspaceIdentity: wsIdentity } : {}),
+                    ...(isDefaultConv ? { workspacePurpose: "conversation" as const } : {}),
+                });
+            }
+            const sessionStore = useLCodeSessionStore.getState();
+            sessionStore.bumpTaskListVersion(wsPath, wsIdentity);
+            if (taskId && (reason === "task_created" || status === "running")) {
+                const curActiveWs = tabStoreApi.getState().activeWorkspacePath;
+                const curActiveId = tabStoreApi.getState().activeWorkspaceIdentity ?? undefined;
+                const curActiveTaskId = curActiveWs
+                    ? sessionStore.getWorkspaceState(curActiveWs, curActiveId).activeTaskId
+                    : null;
+                if (!curActiveTaskId) {
+                    activateTabByPath(wsPath, wsIdentity ? { workspaceIdentity: wsIdentity } : undefined);
+                    sessionStore.setActiveTaskId(wsPath, taskId, wsIdentity);
+                }
+            }
+        });
+        return () => {
+            disposable.dispose();
+        };
+    }, [activateTabByPath, addTab, services.broadcastService, tabStoreApi]);
     const handleOpenGitBackupSettings = useCallback(() => {
         setPendingSettingsSection("gitBackup");
         tabStoreApi.getState().openSettingsTab();

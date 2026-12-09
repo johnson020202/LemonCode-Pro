@@ -51,8 +51,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNa
         var env = ProcessInfo.processInfo.environment
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let proDataDir = "\(home)/.lemoncode-pro"
+        let defaultWorkspaceDir = "\(proDataDir)/.lcode/workspace/default"
+        try? FileManager.default.createDirectory(atPath: defaultWorkspaceDir, withIntermediateDirectories: true)
         env["PATH"] = "\(home)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:" + (env["PATH"] ?? "")
         env["LCODE_DATA_BASE_DIR"] = proDataDir
+        env["LCODE_DESKTOP_HOME_DIR"] = proDataDir
+        env["LCODE_SERVER_WORKSPACE"] = defaultWorkspaceDir
         env["LCODE_PERSONAL_PROVIDER_CONFIG_FILE"] = "\(proDataDir)/.lcode/v2/provider_config.json"
         env["LCODE_UPSTREAM_PROVIDER_CONFIG_FILE"] = "\(proDataDir)/.lcode/v2/provider_config.upstream.json"
         env["LCODE_TURBO_PORT"] = "\(gatewayPort)"
@@ -66,7 +70,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNa
                 let sProc = Process()
                 sProc.executableURL = URL(fileURLWithPath: nodeBin)
                 sProc.arguments = [entryMjs.path]
-                sProc.currentDirectoryURL = runtimeDir
+                sProc.currentDirectoryURL = URL(fileURLWithPath: defaultWorkspaceDir)
                 sProc.environment = env
                 try? sProc.run()
                 self.serverProcess = sProc

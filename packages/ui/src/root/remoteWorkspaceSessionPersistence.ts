@@ -41,6 +41,15 @@ export function restorePersistedRemoteWorkspaceSessions({ settings, tabStoreApi,
     let shouldActivateCanonicalConversation = false;
     for (const [index, persistedEntry] of persistedSessions.entries()) {
         if (persistedEntry.kind === "local") {
+            const normalizedPath = persistedEntry.workspacePath.replace(/\\/g, "/");
+            if (normalizedPath.endsWith("/Contents/Resources/runtime") ||
+                normalizedPath.endsWith("/LemonCode-Pro/dist/windows/runtime")) {
+                logger.warn("[Root] \u8DF3\u8FC7\u5E94\u7528\u5185\u90E8 runtime \u76EE\u5F55 workspace \u6062\u590D", { workspacePath: persistedEntry.workspacePath });
+                if (index === activeSessionIndex) {
+                    shouldActivateCanonicalConversation = true;
+                }
+                continue;
+            }
             const isStaleConversationWorkspace = Boolean(conversationWorkspacePath &&
                 persistedEntry.workspacePurpose === "conversation" &&
                 persistedEntry.workspacePath !== conversationWorkspacePath);

@@ -9,7 +9,7 @@ import { createNodeWebSocket } from "@hono/node-ws";
 import type { WebSocket } from "ws";
 import { Emitter, VSBuffer, SocketProtocol, ChannelServer, LoggingChannelServer, type ISocket } from "@lcode/rpc";
 import { ServiceCollection, ILCodeAgentService, createLCodeAgentConnectionScope, IFileService, IGitService, IWorktreeService, IRuntimeEnvironmentService, IGitBackupService, ISystemService, ITerminalService, IProviderProvisioningTargetService, type IStorageService } from "@lcode/services";
-import { createFsStorageCleaner, createFsVolumeProbe, createPublicRuntimeEnvironmentService, createStorageRootsResolver, createStorageService, getAppConfigDir, getDataBaseDir, getPersonalProviderAutoBackupStatus, PERSONAL_PROVIDER_CONFIG_FILE_NAME, restorePersonalProviderAutoBackup, runStorageScan } from "@lcode/services/node";
+import { createFsStorageCleaner, createFsVolumeProbe, createPublicRuntimeEnvironmentService, createStorageRootsResolver, createStorageService, getAppConfigDir, getConversationWorkspaceDir, getDataBaseDir, getPersonalProviderAutoBackupStatus, PERSONAL_PROVIDER_CONFIG_FILE_NAME, restorePersonalProviderAutoBackup, runStorageScan } from "@lcode/services/node";
 import { formatLogPrefix, formatZodError, remoteTargetSchema, SERVER_REMOTE_PROTOCOL_VERSION, LCODE_RPC_HOST_CAPABILITY_HEADER, lcodeSessionImportDeviceSyncParamsSchema, LCODE_VERSION, STORAGE_CATEGORY_IDS, type ServerRemoteInfo, type ServerRemoteWorkspaceInfo, type StorageCategoryId, type StorageCleanRequest, type StorageRootId } from "@lcode/shared";
 import { connectRemote, createRemoteBackend, type RemoteConnection } from "./remote/index.js";
 import { createHostCapabilityStore } from "./hostCapability.js";
@@ -111,7 +111,7 @@ function resolveServerWorkspaces(options: HttpServerOptions): ServerRemoteWorksp
     if (options.workspaces) {
         return options.workspaces;
     }
-    const workspacePath = readTrimmedEnv("LCODE_SERVER_WORKSPACE") || process.cwd();
+    const workspacePath = readTrimmedEnv("LCODE_SERVER_WORKSPACE") || getConversationWorkspaceDir();
     return [ { path: workspacePath, label: basename(workspacePath) || workspacePath, }, ];
 }
 function createServerInfo(options: HttpServerOptions): ServerRemoteInfo {

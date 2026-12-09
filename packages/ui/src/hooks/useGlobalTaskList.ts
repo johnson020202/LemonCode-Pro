@@ -78,7 +78,21 @@ export function useGlobalTaskList(params: {
         }
         setLoading(true);
         try {
-            const result = await controllerRegistry.list(queryKey, version, query);
+            let result: Awaited<ReturnType<typeof controllerRegistry.list>>;
+            try {
+                result = await controllerRegistry.list(queryKey, version, query);
+            }
+            catch {
+                const fallback = await baseServices.lcodeTaskService.listTaskList(query);
+                result = {
+                    ...fallback,
+                    items: fallback.items.map((item) => ({
+                        ...item,
+                        sourceAvailability: "online" as const,
+                        liveStatus: item.status === "running" ? "running" : item.status === "error" ? "error" : "idle",
+                    })),
+                };
+            }
             if (requestSerialRef.current !== requestSerial) {
                 return;
             }

@@ -557,7 +557,7 @@ export function useGroupedTaskView(params: { workspaceTabs: WorkspaceTabState[];
     ]);
     useEffect(() => {
         const disposables = scopes.map((scope) => services.lcodeTaskService.onDynamicWorkspaceEvent(scope)((event) => {
-            if (event.type !== "workspace_task_list_changed" || event.reason !== "task_created") {
+            if (event.type !== "workspace_task_list_changed") {
                 return;
             }
             invalidateRemoteData();

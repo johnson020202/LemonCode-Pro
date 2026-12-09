@@ -40,7 +40,18 @@ export interface LCodeTaskIndexSyncer {
     onSessionReadyEvent: Event<LCodeTaskIndexReadyEvent>;
     disposeAll(): void;
 }
-interface CreateLCodeTaskIndexSyncerOptions { agentService: ILCodeAgentService; taskIndexRepo: TaskIndexRepo; }
+export interface LCodeGlobalTaskActivityEvent {
+    workspacePath: string;
+    workspaceIdentity?: string;
+    taskId?: string;
+    reason: LCodeWorkspaceTaskListChanged["reason"];
+    status?: LCodeTaskMeta["status"];
+}
+interface CreateLCodeTaskIndexSyncerOptions {
+    agentService: ILCodeAgentService;
+    taskIndexRepo: TaskIndexRepo;
+    onGlobalTaskActivity?: (event: LCodeGlobalTaskActivityEvent) => void;
+}
 function isTerminalPhase(phase: SessionPhase): boolean {
     return phase === "completedSuccess" || phase === "completedInterrupted" || phase === "error";
 }
@@ -131,7 +142,7 @@ interface TopicRecoveryState {
 }
 interface PendingTopicFrames<TFrame> { generation: number; frames: TFrame[]; stagedBytes: number; recoveryNeeded: boolean; }
 export function createLCodeTaskIndexSyncer(options: CreateLCodeTaskIndexSyncerOptions): LCodeTaskIndexSyncer {
-    const { agentService, taskIndexRepo } = options;
+    const { agentService, taskIndexRepo, onGlobalTaskActivity } = options;
     const workspaceIngests = new Map<string, WorkspaceIngestState>();
     const workspaceEmitters = new Map<string, Emitter<LCodeWorkspaceEvent>>();
     const terminalEventEmitter = new Emitter<LCodeTaskIndexTerminalEvent>();
@@ -251,6 +262,17 @@ export function createLCodeTaskIndexSyncer(options: CreateLCodeTaskIndexSyncerOp
             ...(taskMeta ? { taskMeta } : {}),
             ...(options?.unreadSignal ? { unreadSignal: options.unreadSignal } : {}),
         });
+        try {
+            onGlobalTaskActivity?.({
+                workspacePath: target.workspacePath,
+                ...(target.workspaceIdentity ? { workspaceIdentity: target.workspaceIdentity } : {}),
+                ...(target.taskId ? { taskId: target.taskId } : {}),
+                reason,
+                ...(taskMeta?.status ? { status: taskMeta.status } : {}),
+            });
+        }
+        catch {
+        }
     }
     async function resyncTaskIndexRowFromAgent(target: LCodeAgentSessionTarget, reason: string, options?: { moveGroupedTaskToTop?: boolean; unreadSignal?: LCodeWorkspaceTaskListChanged["unreadSignal"]; }): Promise<void> {
         try {
