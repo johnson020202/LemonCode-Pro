@@ -23,6 +23,9 @@ import { isProviderStartupSyncPending, shouldEnableProviderAvailabilityLoginEntr
 import { StoreProvider, useLCodeStore } from "@/store/StoreProvider.js";
 import { setMcpStorePlatform } from "@/store/mcpStore.js";
 import { useLCodeSessionStore } from "@/store/lcodeSessionStore.js";
+import { getLastManualDraftTimestamp } from "@/store/lcodeSessionStoreWorkspaceSlice.js";
+import { usePaneLayoutStore } from "@/v4/paneLayoutStore.js";
+import { useWorkbenchGroupStore } from "@/v4/workbenchGroupStore.js";
 import { TabStoreProvider, useTabStore, useTabStoreApi } from "@/store/TabStoreProvider.js";
 import { isSettingsTab, isWorkspaceTab } from "@/store/tabStore.js";
 import { logger } from "@/logger.js";
@@ -223,7 +226,9 @@ function RootInner({ services, platform, initialWorkspaceAbsPath, unavailableWor
     const tabStoreApi = useTabStoreApi();
     // Real-time bi-directional cross-client sync (Desktop <-> Mobile 5G):
     // Whenever ANY client creates or updates a conversation in any workspace, immediately ensure that
-    // workspace tab exists, refresh its sidebar task list, and live-follow newly started tasks when idle!
+    // workspace tab exists and refresh its sidebar task list. Only auto-open a newly created remote task
+    // when the user is genuinely idle on a single-pane landing screen (never yank away from New Task or multi-pane!).
+    const seenActivityTaskIdsRef = useRef<Set<string>>(new Set());
     useEffect(() => {
         const disposable = services.broadcastService.onMessage((message) => {
             if (message.channel !== "lcode:task-activity") {
@@ -245,7 +250,6 @@ function RootInner({ services, platform, initialWorkspaceAbsPath, unavailableWor
                 : undefined;
             const taskId = typeof payload?.taskId === "string" && payload.taskId.trim() ? payload.taskId.trim() : undefined;
             const reason = typeof payload?.reason === "string" ? payload.reason : "";
-            const status = typeof payload?.status === "string" ? payload.status : "";
             const tabState = tabStoreApi.getState();
             const normalizedTarget = wsPath.replace(/\\/g, "/").replace(/\/+$/, "");
             const alreadyHasTab = tabState.tabs.some((tab) => isWorkspaceTab(tab) &&
@@ -260,15 +264,33 @@ function RootInner({ services, platform, initialWorkspaceAbsPath, unavailableWor
             }
             const sessionStore = useLCodeSessionStore.getState();
             sessionStore.bumpTaskListVersion(wsPath, wsIdentity);
-            if (taskId && (reason === "task_created" || status === "running")) {
-                const curActiveWs = tabStoreApi.getState().activeWorkspacePath;
-                const curActiveId = tabStoreApi.getState().activeWorkspaceIdentity ?? undefined;
-                const curActiveTaskId = curActiveWs
-                    ? sessionStore.getWorkspaceState(curActiveWs, curActiveId).activeTaskId
-                    : null;
-                if (!curActiveTaskId) {
-                    activateTabByPath(wsPath, wsIdentity ? { workspaceIdentity: wsIdentity } : undefined);
-                    sessionStore.setActiveTaskId(wsPath, taskId, wsIdentity);
+            if (taskId) {
+                const isFirstSeen = !seenActivityTaskIdsRef.current.has(taskId);
+                seenActivityTaskIdsRef.current.add(taskId);
+                if (seenActivityTaskIdsRef.current.size > 500) {
+                    const oldest = seenActivityTaskIdsRef.current.values().next().value;
+                    if (oldest)
+                        seenActivityTaskIdsRef.current.delete(oldest);
+                }
+                if (isFirstSeen && reason === "task_created") {
+                    const paneState = usePaneLayoutStore.getState();
+                    const groupState = useWorkbenchGroupStore.getState();
+                    const isMultiPane = Object.keys(paneState.panes).length > 0 || Boolean(groupState.activeGroupId);
+                    const recentlyStartedManualDraft = Date.now() - getLastManualDraftTimestamp() < 60_000;
+                    const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+                    const userTypingInComposer = Boolean(activeEl &&
+                        (activeEl.tagName === "TEXTAREA" ||
+                            activeEl.tagName === "INPUT" ||
+                            activeEl.getAttribute("contenteditable") === "true"));
+                    const curActiveWs = tabStoreApi.getState().activeWorkspacePath;
+                    const curActiveId = tabStoreApi.getState().activeWorkspaceIdentity ?? undefined;
+                    const curActiveTaskId = curActiveWs
+                        ? sessionStore.getWorkspaceState(curActiveWs, curActiveId).activeTaskId
+                        : null;
+                    if (!curActiveTaskId && !isMultiPane && !recentlyStartedManualDraft && !userTypingInComposer) {
+                        activateTabByPath(wsPath, wsIdentity ? { workspaceIdentity: wsIdentity } : undefined);
+                        sessionStore.setActiveTaskId(wsPath, taskId, wsIdentity);
+                    }
                 }
             }
         });

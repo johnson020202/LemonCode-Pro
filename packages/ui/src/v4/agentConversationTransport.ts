@@ -4,7 +4,7 @@ import { calibrateLocalTtftClock, localTtftNow } from "@lcode/shared";
 import type { ILCodeAgentService } from "@lcode/services";
 import { conversationTopicFrameSchema, PROTOCOL_V4_LIMITS, parseConversationTopic, TopicWireFrameAssembler, type CommandAck, type CommandEnvelope, type CommandsQueryParams, type CommandsQueryResult, type ConversationTopicFrame, type ConversationTopicWireCandidate, type ConversationResyncParams, type SubscribeParams, type TopicFrameDeliveryKind, type V4AttachmentPutParams, type V4AttachmentPutResult, type V4ConversationFileChangesParams, type V4ConversationFileChangesResult, type V4ConversationFileRewindPreviewParams, type V4ConversationFileRewindPreviewResult, type V4ConversationPlansParams, type V4ConversationPlansResult, type V4ConversationRowsRangeParams, type V4ConversationRowsRangeResult, type V4ConversationSubscribeResult, type V4ConversationResyncResult } from "@lcode/shared/lcode-protocol-v4";
 import type { ConversationTransport } from "@/v4/transport.js";
-import { ensureAgentV4ConnectionHandshake } from "@/v4/agentV4ConnectionHandshake.js";
+import { ensureAgentV4ConnectionHandshake, invalidateAgentV4ConnectionHandshake, isAgentV4HandshakeRequiredError, withAgentV4HandshakeRetry } from "@/v4/agentV4ConnectionHandshake.js";
 import { createWorkflowRunTransportMethods } from "@/v4/agentConversationTransportWorkflowRuns.js";
 import { createAckActivationBarrier } from "@/v4/ackActivationBarrier.js";
 import { createTopicWireDecoder } from "@/v4/topicWireDecoder.js";
@@ -104,15 +104,28 @@ export function createAgentConversationTransport(agentService: ConversationV4Age
             });
             let pending: ReturnType<typeof barrier.begin> | undefined;
             try {
-                await ensureHandshake();
+                const runSubscribe = async () => {
+                    await ensureHandshake();
+                    return agentService.subscribeConversationV4({
+                        ...workspace,
+                        sessionId,
+                        ...(params.base ? { base: params.base } : {}),
+                        ...(params.visibility ? { visibility: params.visibility } : {}),
+                    });
+                };
                 pending = barrier.begin(params.topic);
                 const subscribeRuntimeGeneration = runtimeGeneration;
-                const result = await agentService.subscribeConversationV4({
-                    ...workspace,
-                    sessionId,
-                    ...(params.base ? { base: params.base } : {}),
-                    ...(params.visibility ? { visibility: params.visibility } : {}),
-                });
+                let result: V4ConversationSubscribeResult;
+                try {
+                    result = await runSubscribe();
+                }
+                catch (subError) {
+                    if (!isAgentV4HandshakeRequiredError(subError)) {
+                        throw subError;
+                    }
+                    invalidateAgentV4ConnectionHandshake(agentService);
+                    result = await runSubscribe();
+                }
                 if (subscribeRuntimeGeneration !== runtimeGeneration) {
                     barrier.cancel(pending);
                     logger.lifecycle.warn("v4 conversation subscription ACK became stale", {
@@ -187,16 +200,18 @@ export function createAgentConversationTransport(agentService: ConversationV4Age
             });
         },
         async resync(params: ConversationResyncParams): Promise<V4ConversationResyncResult> {
-            await ensureHandshake();
-            const topic = topicBySubscriptionId.get(params.subscriptionId);
-            if (!topic)
-                throw new Error("fault.subscription.notOwned");
-            decoder.recover(topic, params.subscriptionId);
-            return agentService.resyncConversationV4({
-                ...workspace,
-                subscriptionId: params.subscriptionId,
-                base: params.base,
-                ...(params.forceSnapshot !== undefined ? { forceSnapshot: params.forceSnapshot } : {}),
+            return withAgentV4HandshakeRetry(agentService, async () => {
+                calibrate();
+                const topic = topicBySubscriptionId.get(params.subscriptionId);
+                if (!topic)
+                    throw new Error("fault.subscription.notOwned");
+                decoder.recover(topic, params.subscriptionId);
+                return agentService.resyncConversationV4({
+                    ...workspace,
+                    subscriptionId: params.subscriptionId,
+                    base: params.base,
+                    ...(params.forceSnapshot !== undefined ? { forceSnapshot: params.forceSnapshot } : {}),
+                });
             });
         },
         async unsubscribe(subscriptionId: string): Promise<void> {
@@ -245,34 +260,33 @@ export function createAgentConversationTransport(agentService: ConversationV4Age
             }
         },
         async sendCommand(envelope: CommandEnvelope): Promise<CommandAck> {
-            const hello = await ensureHandshake();
-            const payload = envelope.payload as {
-                planEnabled?: boolean;
-                config?: { planEnabled?: boolean; };
-                firstInput?: { planEnabled?: boolean; };
-            };
-            if (hello.capabilities.independentPlanState !== true &&
-                (payload.planEnabled || payload.config?.planEnabled || payload.firstInput?.planEnabled)) {
-                throw new Error("proto.independentPlanUnsupported");
-            }
-            return sendWithConversationDelayE2E(() => agentService.sendConversationCommandV4({ ...workspace, envelope }));
+            return withAgentV4HandshakeRetry(agentService, async (hello) => {
+                calibrate();
+                const payload = envelope.payload as {
+                    planEnabled?: boolean;
+                    config?: { planEnabled?: boolean; };
+                    firstInput?: { planEnabled?: boolean; };
+                };
+                if (hello.capabilities.independentPlanState !== true &&
+                    (payload.planEnabled || payload.config?.planEnabled || payload.firstInput?.planEnabled)) {
+                    throw new Error("proto.independentPlanUnsupported");
+                }
+                return sendWithConversationDelayE2E(() => agentService.sendConversationCommandV4({ ...workspace, envelope }));
+            });
         },
         async queryCommands(params: CommandsQueryParams): Promise<CommandsQueryResult> {
-            await ensureHandshake();
-            return agentService.queryConversationCommandsV4({ ...workspace, commands: params.commands, });
+            return withAgentV4HandshakeRetry(agentService, () => agentService.queryConversationCommandsV4({ ...workspace, commands: params.commands, }));
         },
         async rowsRange(params: V4ConversationRowsRangeParams): Promise<V4ConversationRowsRangeResult> {
-            await ensureHandshake();
-            return agentService.conversationRowsRangeV4({
+            return withAgentV4HandshakeRetry(agentService, () => agentService.conversationRowsRangeV4({
                 ...workspace,
                 sessionId: params.sessionId,
                 ...(params.beforeRowId !== undefined ? { beforeRowId: params.beforeRowId } : {}),
                 limit: params.limit,
-            });
+            }));
         },
         async plans(params: V4ConversationPlansParams): Promise<V4ConversationPlansResult> {
-            await ensureHandshake();
-            return agentService.conversationPlansV4({ ...workspace, sessionId: params.sessionId, });
+            return withAgentV4HandshakeRetry(agentService, () => agentService.conversationPlansV4({ ...workspace, sessionId: params.sessionId, }));
         },
         ...createWorkflowRunTransportMethods({ agentService, ensureHandshake, workspace }),
         async fileChanges(params: V4ConversationFileChangesParams): Promise<V4ConversationFileChangesResult> {

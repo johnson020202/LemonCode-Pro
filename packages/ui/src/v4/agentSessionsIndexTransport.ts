@@ -2,7 +2,7 @@ import type { ILCodeAgentService } from "@lcode/services";
 import { sessionsIndexTopicFrameSchema, TopicWireFrameAssembler, type ConversationResyncParams, type SessionsIndexTopicFrame, type SessionsIndexTopicWireCandidate, type TopicFrameDeliveryKind, type V4ConversationResyncResult, type V4SessionsIndexSubscribeResult } from "@lcode/shared/lcode-protocol-v4";
 import { sessionsIndexTopic } from "@lcode/shared/lcode-protocol-v4";
 import { logger } from "@/logger.js";
-import { ensureAgentV4ConnectionHandshake } from "@/v4/agentV4ConnectionHandshake.js";
+import { ensureAgentV4ConnectionHandshake, invalidateAgentV4ConnectionHandshake, isAgentV4HandshakeRequiredError } from "@/v4/agentV4ConnectionHandshake.js";
 import { createAckActivationBarrier } from "@/v4/ackActivationBarrier.js";
 import { createTopicWireDecoder } from "@/v4/topicWireDecoder.js";
 export interface SessionsIndexTransport {
@@ -48,16 +48,29 @@ export function createAgentSessionsIndexTransport(agentService: SessionsIndexV4A
     const targetWorkspaceKey = target.workspaceIdentity?.trim() || target.workspacePath;
     return {
         async subscribe(params) {
-            await ensureHandshake();
-            const pending = barrier.begin(topic);
-            const subscribeRuntimeGeneration = runtimeGeneration;
-            try {
-                const result = await agentService.subscribeSessionsIndexV4({
+            const runSubscribe = async () => {
+                await ensureHandshake();
+                return agentService.subscribeSessionsIndexV4({
                     ...workspace,
                     runtimePolicy: "existing-only",
                     ...(params.base ? { base: params.base } : {}),
                     ...(params.visibility ? { visibility: params.visibility } : {}),
                 });
+            };
+            const pending = barrier.begin(topic);
+            const subscribeRuntimeGeneration = runtimeGeneration;
+            try {
+                let result: V4SessionsIndexSubscribeResult;
+                try {
+                    result = await runSubscribe();
+                }
+                catch (subError) {
+                    if (!isAgentV4HandshakeRequiredError(subError)) {
+                        throw subError;
+                    }
+                    invalidateAgentV4ConnectionHandshake(agentService);
+                    result = await runSubscribe();
+                }
                 if (subscribeRuntimeGeneration !== runtimeGeneration) {
                     barrier.cancel(pending);
                     throw new Error("fault.subscription.runtimeRestarted");

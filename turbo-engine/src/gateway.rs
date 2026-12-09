@@ -181,7 +181,7 @@ async fn handle_health(State(st): State<Arc<TurboState>>) -> Json<Value> {
     Json(json!({
         "ok": true,
         "engine": "lemoncode-turbo",
-        "version": "6.4.1",
+        "version": "6.5.0",
         "gatewayPort": st.gateway_port,
         "upstreamPort": st.upstream_port,
         "lanIps": enumerate_lan_ips(),
@@ -1756,6 +1756,9 @@ async fn run_direct_ws_proxy(upstream_port: u16, mut client_ws: WebSocket) {
                             break;
                         }
                     }
+                    Some(Ok(TungMsg::Ping(p))) => {
+                        let _ = up_sink.send(TungMsg::Pong(p)).await;
+                    }
                     Some(Ok(TungMsg::Close(_))) | None | Some(Err(_)) => break,
                     _ => {}
                 }
@@ -1771,6 +1774,9 @@ async fn run_direct_ws_proxy(upstream_port: u16, mut client_ws: WebSocket) {
                         if up_sink.send(TungMsg::Text(t.to_string().into())).await.is_err() {
                             break;
                         }
+                    }
+                    Some(Ok(WsMessage::Ping(p))) => {
+                        let _ = client_ws.send(WsMessage::Pong(p)).await;
                     }
                     Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => break,
                     _ => {}

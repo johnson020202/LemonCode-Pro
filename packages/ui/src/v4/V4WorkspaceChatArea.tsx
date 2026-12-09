@@ -7,7 +7,7 @@ import type { OpenAutomationsMain } from "@/lib/taskNavigationHistory.js";
 import type { MessageFileLinkTarget } from "@/components/ai-elements/message.js";
 import type { OpenScopedSubagentSideTabRequest, OpenBackgroundBashSideTabRequest, OpenScopedSubagentDirectorySideTabRequest, OpenSelectionSideChatRequest, OpenScopedPlanDetailSideTabRequest, OpenScopedWorkflowArtifactSideTabRequest, OpenScopedWorkflowRunSideTabRequest, OpenScopedWorkflowActorSessionSideTabRequest, OpenScopedWorkflowRunDirectorySideTabRequest, OpenScopedWorkflowWorkspaceSideTabRequest, SyncSubagentSessionTabsRequest } from "@/lib/workspaceSidePane.js";
 import { logger } from "@/logger.js";
-import { effectiveFocusedPaneId, MAX_WORKBENCH_PANES, paneWorkspaceKey, usePaneLayoutStore, V4_PRIMARY_PANE_ID, type PaneSplitSide, type PaneWorkspaceScope } from "@/v4/paneLayoutStore.js";
+import { effectiveFocusedPaneId, MAX_WORKBENCH_PANES, paneWorkspaceKey, usePaneLayoutStore, V4_PRIMARY_PANE_ID, type PaneSplitSide, type PaneWorkspaceScope, type SplitDirection } from "@/v4/paneLayoutStore.js";
 import { collectWorkbenchLayout, dividerStyle, SPLIT_VAR_PREFIX } from "@/v4/workbenchLayout.js";
 import { WorkbenchLeafPane, type WorkbenchShellBinding } from "@/v4/WorkbenchPane.js";
 import { WorkbenchSplitDivider } from "@/v4/WorkbenchSplitDivider.js";
@@ -89,6 +89,7 @@ export function V4WorkspaceChatArea({ workspacePath, workspaceIdentity, isDeskto
     const confirmRestoredGroupPaneSessionAction = useWorkbenchGroupStore((state) => state.confirmRestoredPaneSession);
     const bindGroupPaneSessionAction = useWorkbenchGroupStore((state) => state.bindPaneSession);
     const setGroupSplitRatioAction = useWorkbenchGroupStore((state) => state.setSplitRatio);
+    const splitGroupDraftPaneAction = useWorkbenchGroupStore((state) => state.splitDraftPane);
     const promotePaneLayoutToGroupAction = useWorkbenchGroupStore((state) => state.promotePaneLayoutToGroup);
     const containerRef = useRef<HTMLDivElement | null>(null);
     const root = activeGroup?.root ?? paneRoot;
@@ -323,8 +324,15 @@ export function V4WorkspaceChatArea({ workspacePath, workspaceIdentity, isDeskto
     const handleDropSession = useCallback((paneId: string, side: PaneSplitSide, payload: WorkbenchSessionDragPayload) => {
         placeWorkbenchSessionInSplit(placementShellBinding, dragPayloadSessionTarget(payload), { anchorPaneId: paneId, mode: "drag", side, });
     }, [placementShellBinding]);
+    const handleSplitPane = useCallback((anchorPaneId: string, direction: SplitDirection, scope: PaneWorkspaceScope) => {
+        if (activeGroup) {
+            splitGroupDraftPaneAction(activeGroup.id, anchorPaneId, direction, scope);
+            return;
+        }
+        splitPaneAction(anchorPaneId, direction, scope);
+    }, [activeGroup, splitGroupDraftPaneAction, splitPaneAction]);
     return (<div ref={containerRef} style={containerStyle} className="relative h-full min-h-0 w-full">
-      {layout.leaves.map((leaf) => (<WorkbenchLeafPane key={leaf.paneId} paneId={leaf.paneId} rect={leaf.rect} focused={foregroundEnabled && focusedPaneId === leaf.paneId} showFocusIndicator={showFocusIndicator} canSplit={canSplit} shellWorkspaceKey={shellWorkspaceKey} binding={leaf.paneId === V4_PRIMARY_PANE_ID ? null : (panes[leaf.paneId] ?? null)} primaryBinding={leaf.paneId === V4_PRIMARY_PANE_ID ? (activeGroup?.primaryBinding ?? null) : null} shell={shell} onFocusRequest={handleFocusRequest} onSplit={activeGroup ? undefined : splitPaneAction} onClosePane={handleClosePane} onConfirmRestoredSession={handleConfirmRestoredSession} onBindSession={handleBindSession} onPaneActiveSessionChange={onPaneActiveSessionChange} canDropSession={canDropSession} onDropSession={handleDropSession}/>))}
+      {layout.leaves.map((leaf) => (<WorkbenchLeafPane key={leaf.paneId} paneId={leaf.paneId} rect={leaf.rect} focused={foregroundEnabled && focusedPaneId === leaf.paneId} showFocusIndicator={showFocusIndicator} canSplit={canSplit} shellWorkspaceKey={shellWorkspaceKey} binding={leaf.paneId === V4_PRIMARY_PANE_ID ? null : (panes[leaf.paneId] ?? null)} primaryBinding={leaf.paneId === V4_PRIMARY_PANE_ID ? (activeGroup?.primaryBinding ?? null) : null} shell={shell} onFocusRequest={handleFocusRequest} onSplit={handleSplitPane} onClosePane={handleClosePane} onConfirmRestoredSession={handleConfirmRestoredSession} onBindSession={handleBindSession} onPaneActiveSessionChange={onPaneActiveSessionChange} canDropSession={canDropSession} onDropSession={handleDropSession}/>))}
       {layout.dividers.map((divider) => (<WorkbenchSplitDivider key={divider.splitId} containerRef={containerRef} splitId={divider.splitId} direction={divider.direction} ratio={divider.ratio} regionFraction={divider.regionFraction} style={dividerStyle(divider)} onCommitRatio={handleCommitSplitRatio}/>))}
     </div>);
 }

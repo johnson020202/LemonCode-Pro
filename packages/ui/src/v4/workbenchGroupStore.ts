@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import type { LCodeTaskClientMode } from "@lcode/shared";
-import { INITIAL_PANE_LAYOUT, MAX_WORKBENCH_PANES, V4_PRIMARY_PANE_ID, canAddPane, clampSplitRatio, closePane, countPanes, focusPane, leafPaneIds, paneWorkspaceKey, setSplitNodeRatio, splitPaneAtSide, effectiveFocusedPaneId, type PaneBinding, type PaneLayoutSnapshot, type PaneLayoutNode, type PaneSplitSide, type PaneWorkspaceScope } from "@/v4/paneLayoutTree.js";
+import { INITIAL_PANE_LAYOUT, MAX_WORKBENCH_PANES, V4_PRIMARY_PANE_ID, canAddPane, clampSplitRatio, closePane, countPanes, focusPane, leafPaneIds, paneWorkspaceKey, setSplitNodeRatio, splitPaneAt, splitPaneAtSide, effectiveFocusedPaneId, type PaneBinding, type PaneLayoutSnapshot, type PaneLayoutNode, type PaneSplitSide, type PaneWorkspaceScope, type SplitDirection } from "@/v4/paneLayoutTree.js";
 const WORKBENCH_GROUP_STORAGE_KEY = "lcode-v4-session-workbench-groups:v1";
 export interface WorkbenchSessionBinding {
     readonly workspaceScope: PaneWorkspaceScope;
@@ -12,7 +12,7 @@ export interface WorkbenchGroup {
     readonly id: string;
     readonly primaryBinding: WorkbenchSessionBinding;
     readonly root: PaneLayoutNode;
-    readonly panes: Readonly<Record<string, WorkbenchSessionBinding>>;
+    readonly panes: Readonly<Record<string, PaneBinding>>;
     readonly focusedPaneId: string;
     readonly updatedAt: number;
 }
@@ -25,6 +25,7 @@ interface WorkbenchGroupStore extends WorkbenchGroupSnapshot {
     configureClientMode: (clientMode: LCodeTaskClientMode) => void;
     openSessionFromSidebar: (binding: WorkbenchSessionBinding) => void;
     splitSessionIntoGroup: (anchorPaneId: string, side: PaneSplitSide, binding: WorkbenchSessionBinding, fallbackPrimaryBinding?: WorkbenchSessionBinding) => void;
+    splitDraftPane: (groupId: string, anchorPaneId: string, direction: SplitDirection, scope: PaneWorkspaceScope) => void;
     promotePaneLayoutToGroup: (primaryBinding: WorkbenchSessionBinding, layout: PaneLayoutSnapshot) => boolean;
     focusPane: (groupId: string, paneId: string) => void;
     closePane: (groupId: string, paneId: string) => void;
@@ -70,7 +71,14 @@ function workbenchBinding(binding: PaneBinding): WorkbenchSessionBinding | null 
         : null;
 }
 function groupSessionBindings(group: WorkbenchGroup): WorkbenchSessionBinding[] {
-    return [group.primaryBinding, ...Object.values(group.panes)];
+    const bound: WorkbenchSessionBinding[] = [group.primaryBinding];
+    for (const candidate of Object.values(group.panes)) {
+        const converted = workbenchBinding(candidate);
+        if (converted) {
+            bound.push(converted);
+        }
+    }
+    return bound;
 }
 function groupContainsBinding(group: WorkbenchGroup, binding: WorkbenchSessionBinding): boolean {
     const key = bindingSessionKey(binding);
@@ -80,7 +88,8 @@ export function selectWorkbenchGroupPaneBinding(group: WorkbenchGroup, paneId: s
     if (paneId === V4_PRIMARY_PANE_ID) {
         return group.primaryBinding;
     }
-    return group.panes[paneId] ?? null;
+    const pane = group.panes[paneId];
+    return pane ? workbenchBinding(pane) : null;
 }
 export function selectWorkbenchGroupActiveBinding(group: WorkbenchGroup): WorkbenchSessionBinding | null {
     return selectWorkbenchGroupPaneBinding(group, group.focusedPaneId);
@@ -90,7 +99,8 @@ function findWorkbenchGroupPaneId(group: WorkbenchGroup, binding: WorkbenchSessi
         return V4_PRIMARY_PANE_ID;
     }
     for (const [paneId, candidate] of Object.entries(group.panes)) {
-        if (sameSessionBinding(candidate, binding)) {
+        const converted = workbenchBinding(candidate);
+        if (converted && sameSessionBinding(converted, binding)) {
             return paneId;
         }
     }
@@ -162,14 +172,17 @@ function splitWorkbenchGroupPane(group: WorkbenchGroup, anchorPaneId: string, si
     if (next === group) {
         return group;
     }
-    const panes: Record<string, WorkbenchSessionBinding> = {};
-    for (const [paneId, candidate] of Object.entries(next.panes)) {
-        const converted = workbenchBinding(candidate);
-        if (converted) {
-            panes[paneId] = converted;
-        }
+    return { ...group, root: next.root, panes: next.panes, focusedPaneId: next.focusedPaneId, updatedAt, };
+}
+function splitWorkbenchGroupDraftPane(group: WorkbenchGroup, anchorPaneId: string, direction: SplitDirection, scope: PaneWorkspaceScope, updatedAt = Date.now()): WorkbenchGroup {
+    if (!canAddPane(group)) {
+        return group;
     }
-    return { ...group, root: next.root, panes, focusedPaneId: next.focusedPaneId, updatedAt, };
+    const next = splitPaneAt(group, anchorPaneId, direction, { workspaceScope: scope, sessionId: null });
+    if (next === group) {
+        return group;
+    }
+    return { ...group, root: next.root, panes: next.panes, focusedPaneId: next.focusedPaneId, updatedAt, };
 }
 export function closeWorkbenchGroupPane(group: WorkbenchGroup, paneId: string, updatedAt = Date.now()): WorkbenchGroup | null {
     if (paneId === V4_PRIMARY_PANE_ID) {
@@ -179,14 +192,7 @@ export function closeWorkbenchGroupPane(group: WorkbenchGroup, paneId: string, u
     if (next === group) {
         return group;
     }
-    const panes: Record<string, WorkbenchSessionBinding> = {};
-    for (const [nextPaneId, binding] of Object.entries(next.panes)) {
-        const converted = workbenchBinding(binding);
-        if (converted) {
-            panes[nextPaneId] = converted;
-        }
-    }
-    const candidate = { ...group, root: next.root, panes, focusedPaneId: next.focusedPaneId, updatedAt, };
+    const candidate = { ...group, root: next.root, panes: next.panes, focusedPaneId: next.focusedPaneId, updatedAt, };
     return countPanes(candidate) < 2 ? null : candidate;
 }
 function confirmRestoredWorkbenchGroupPane(group: WorkbenchGroup, paneId: string): WorkbenchGroup {
@@ -270,7 +276,11 @@ function focusSessionInSnapshot(state: WorkbenchGroupSnapshot, binding: Workbenc
 }
 function bindPaneSessionInSnapshot(state: WorkbenchGroupSnapshot, groupId: string, paneId: string, sessionId: string): WorkbenchGroupSnapshot {
     const group = state.groups[groupId];
-    const binding = group ? selectWorkbenchGroupPaneBinding(group, paneId) : null;
+    const binding = group
+        ? paneId === V4_PRIMARY_PANE_ID
+            ? group.primaryBinding
+            : (group.panes[paneId] ?? null)
+        : null;
     if (!group || !binding || binding.sessionId === sessionId) {
         return state;
     }
@@ -280,7 +290,8 @@ function bindPaneSessionInSnapshot(state: WorkbenchGroupSnapshot, groupId: strin
     if (existingGroupId && existingGroupId !== groupId) {
         return state;
     }
-    if (existingGroupId === groupId && !sameSessionBinding(binding, nextBinding)) {
+    const currentSessionBinding = workbenchBinding(binding);
+    if (existingGroupId === groupId && (!currentSessionBinding || !sameSessionBinding(currentSessionBinding, nextBinding))) {
         return state;
     }
     const nextGroup: WorkbenchGroup = paneId === V4_PRIMARY_PANE_ID
@@ -427,14 +438,24 @@ function persistWorkbenchGroups(snapshot: WorkbenchGroupSnapshot): void {
         return;
     }
     try {
-        const groups = Object.fromEntries(Object.entries(snapshot.groups).map(([groupId, group]) => {
-            const { restoredUnvalidated: _primaryRestored, ...primaryBinding } = group.primaryBinding;
-            const panes = Object.fromEntries(Object.entries(group.panes).map(([paneId, binding]) => {
+        const groups: Record<string, unknown> = {};
+        for (const [groupId, group] of Object.entries(snapshot.groups)) {
+            let persistable: WorkbenchGroup | null = group;
+            for (const [paneId, binding] of Object.entries(group.panes)) {
+                if (!binding.sessionId && persistable) {
+                    persistable = closeWorkbenchGroupPane(persistable, paneId);
+                }
+            }
+            if (!persistable) {
+                continue;
+            }
+            const { restoredUnvalidated: _primaryRestored, ...primaryBinding } = persistable.primaryBinding;
+            const panes = Object.fromEntries(Object.entries(persistable.panes).map(([paneId, binding]) => {
                 const { restoredUnvalidated: _restored, ...persisted } = binding;
                 return [paneId, persisted];
             }));
-            return [groupId, { ...group, primaryBinding, panes }];
-        }));
+            groups[groupId] = { ...persistable, primaryBinding, panes };
+        }
         storage.setItem(WORKBENCH_GROUP_STORAGE_KEY, JSON.stringify({ version: 1, activeGroupId: snapshot.activeGroupId, groups, sessionIndex: snapshot.sessionIndex, }));
     }
     catch {
@@ -486,6 +507,19 @@ export const useWorkbenchGroupStore = create<WorkbenchGroupStore>()((set, get) =
             return;
         }
         set((state) => splitSessionIntoSnapshot(state, anchorPaneId, side, binding, fallbackPrimaryBinding));
+    },
+    splitDraftPane: (groupId, anchorPaneId, direction, scope) => {
+        if (!workbenchGroupsEnabled()) {
+            return;
+        }
+        set((state) => {
+            const group = state.groups[groupId];
+            if (!group) {
+                return state;
+            }
+            const nextGroup = splitWorkbenchGroupDraftPane(group, anchorPaneId, direction, scope);
+            return nextGroup === group ? state : replaceGroup(state, nextGroup);
+        });
     },
     promotePaneLayoutToGroup: (primaryBinding, layout) => {
         if (!workbenchGroupsEnabled()) {

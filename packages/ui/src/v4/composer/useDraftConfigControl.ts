@@ -19,6 +19,7 @@ import { resolveAppFollowupMode } from "@/v4/composer/followupModeSettings.js";
 import { logger } from "@/logger.js";
 import { useLCodeSessionStore } from "@/store/lcodeSessionStore.js";
 import { updateDraftModelSelectionOption } from "@/v4/composer/draftModelSelection.js";
+import { V4_PRIMARY_PANE_ID } from "@/v4/paneLayoutTree.js";
 const workspaceCatalogHydrationFlights = new Map<string, Promise<void>>();
 function applyDraftModelSelection(current: Partial<SessionConfigState>, model: ModelSelection): Partial<SessionConfigState> {
     const next = {
@@ -55,6 +56,7 @@ interface DraftConfigControl {
     handleDraftSwitchMode: (mode: string) => void;
 }
 export function useDraftConfigControl(params: {
+    paneId?: string;
     workspacePath: string;
     workspaceIdentity?: string;
     provider?: LCodeProvider;
@@ -63,13 +65,18 @@ export function useDraftConfigControl(params: {
     agentStartupAllowed?: boolean;
     modelSelectionService: IModelSelectionService | null;
 }): DraftConfigControl {
-    const { workspacePath, workspaceIdentity, provider, sessionId, sessionConfig, agentStartupAllowed = true, modelSelectionService, } = params;
+    const { paneId, workspacePath, workspaceIdentity, provider, sessionId, sessionConfig, agentStartupAllowed = true, modelSelectionService, } = params;
     const workspaceKey = workspaceIdentity?.trim() || workspacePath;
     const displayProvider = provider ?? LCODE_AGENT_PROVIDER;
     const lcodeSessionService = useLCodeSessionService(workspacePath, null, workspaceIdentity);
     const { settings: sharedSettings } = useSettings();
     const appFollowupMode = resolveAppFollowupMode(sharedSettings);
-    const scopeId = sessionId ?? V4_DRAFT_SCOPE_ROOT;
+    // Isolate unsent draft text & model selection per split pane so parallel dialogs
+    // can independently pick the same model or different models without clobbering each other.
+    const draftRootScopeId = paneId && paneId !== V4_PRIMARY_PANE_ID
+        ? `${V4_DRAFT_SCOPE_ROOT}:${paneId}`
+        : V4_DRAFT_SCOPE_ROOT;
+    const scopeId = sessionId ?? draftRootScopeId;
     const scopeKey = JSON.stringify([workspaceKey, scopeId]);
     const loadedScope = useMemo(() => ({
         scopeKey,
@@ -198,7 +205,7 @@ export function useDraftConfigControl(params: {
         updateComposerDraft((current) => ({ ...replacement, lastPermissionGrantId: current.lastPermissionGrantId, updatedAt: Date.now(), }));
     }, [updateComposerDraft]);
     const promoteComposerDraft = useCallback((createdSessionId: string) => {
-        if (stateRef.current.scopeKey !== scopeKey || scopeId !== V4_DRAFT_SCOPE_ROOT)
+        if (stateRef.current.scopeKey !== scopeKey || scopeId !== draftRootScopeId)
             return;
         const targetSessionId = createdSessionId.trim();
         if (!targetSessionId)
@@ -206,8 +213,8 @@ export function useDraftConfigControl(params: {
         const written = persistV4ComposerDraft(workspacePath, workspaceIdentity, targetSessionId, stateRef.current.draft);
         if (!written)
             return;
-        clearV4ComposerDraft(workspacePath, workspaceIdentity, V4_DRAFT_SCOPE_ROOT);
-    }, [scopeId, scopeKey, workspaceIdentity, workspacePath]);
+        clearV4ComposerDraft(workspacePath, workspaceIdentity, draftRootScopeId);
+    }, [draftRootScopeId, scopeId, scopeKey, workspaceIdentity, workspacePath]);
     useEffect(() => {
         const isDraft = sessionId === null;
         const store = useLCodeSessionStore.getState();

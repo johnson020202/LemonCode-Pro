@@ -45,6 +45,7 @@ import { parseModelPickerValue } from "@/lib/lcodeSessionProjection.js";
 import { captureComposerRecentSubmission } from "@/lib/composerRecent.js";
 import { resolveProviderLabel } from "@/lib/registryProviderView.js";
 import { buildDraftCreateConfigPayload, useDraftConfigControl } from "@/v4/composer/useDraftConfigControl.js";
+import { V4_PRIMARY_PANE_ID } from "@/v4/paneLayoutTree.js";
 import type { ModelSelectionSource } from "@/v4/composer/V4ComposerToolbar.js";
 import { formatModelChangeLabel } from "@/v4/composer/modelTriggerDisplay.js";
 import { resolveAppFollowupMode } from "@/v4/composer/followupModeSettings.js";
@@ -164,6 +165,7 @@ export interface SessionPaneProps {
     onSplitRight?: () => void;
     onSplitDown?: () => void;
     onClosePane?: () => void;
+    showSplitControls?: boolean;
     workspaceBadge?: PaneWorkspaceBadge;
     draftComposerHeader?: ReactNode;
     onDropTargetControllerChange?: (controller: ConversationDropTargetController | null) => void;
@@ -278,7 +280,7 @@ function resolveQueuedComposerRestore(snapshot: ConversationSnapshot, queueItemI
 function shouldRestoreQueuedComposerFromAck(status: CommandAck["status"]): boolean {
     return status === "accepted" || status === "duplicate";
 }
-export function SessionPane({ paneId, sessionId, openTrigger, rootSessionId, readOnly = false, allowWorkspaceFileRewind = false, selectionSideChat = false, activeSelectionSideChatSessionId = null, workspacePath, workspaceIdentity, remoteSessionId, isDesktop = false, provider, onSessionCreated, onSelectionSideChatUnavailable, focused = true, telemetryVisible = true, onSplitRight, onSplitDown, onClosePane, workspaceBadge, draftComposerHeader, onDropTargetControllerChange, gitSummary, gitDirtyFileCount, gitWorktreeReviewSourceId, gitWorktreeChangeSummary, activeTaskChangeSummary, summaryPanelVariantOverride, onSummaryPanelVariantOverrideChange, onRefreshGit, onOpenGitReview, onOpenBrowserUrl, onOpenAutomationsMain, onOpenCodeViewer, onAutoOpenAssistantPptx, onOpenFileLink, onOpenSubagentSession, onOpenBackgroundBash, onOpenSubagentDirectory, onSyncSubagentSessionTabs, onOpenSelectionSideChat, onOpenPlanDetail, onOpenWorkflowRun, onOpenWorkflowArtifact, onOpenWorkflowRunDirectory, onOpenWorkflowActorSession, onOpenWorkflowWorkspace, conversationFindQuery = "", conversationFindActiveIndex = -1, conversationFindNavigationRequestId = 0, onConversationFindMatchStateChange, searchResultHighlightRequest, onSearchResultHighlightDone, }: SessionPaneProps) {
+export function SessionPane({ paneId, sessionId, openTrigger, rootSessionId, readOnly = false, allowWorkspaceFileRewind = false, selectionSideChat = false, activeSelectionSideChatSessionId = null, workspacePath, workspaceIdentity, remoteSessionId, isDesktop = false, provider, onSessionCreated, onSelectionSideChatUnavailable, focused = true, telemetryVisible = true, onSplitRight, onSplitDown, onClosePane, showSplitControls = false, workspaceBadge, draftComposerHeader, onDropTargetControllerChange, gitSummary, gitDirtyFileCount, gitWorktreeReviewSourceId, gitWorktreeChangeSummary, activeTaskChangeSummary, summaryPanelVariantOverride, onSummaryPanelVariantOverrideChange, onRefreshGit, onOpenGitReview, onOpenBrowserUrl, onOpenAutomationsMain, onOpenCodeViewer, onAutoOpenAssistantPptx, onOpenFileLink, onOpenSubagentSession, onOpenBackgroundBash, onOpenSubagentDirectory, onSyncSubagentSessionTabs, onOpenSelectionSideChat, onOpenPlanDetail, onOpenWorkflowRun, onOpenWorkflowArtifact, onOpenWorkflowRunDirectory, onOpenWorkflowActorSession, onOpenWorkflowWorkspace, conversationFindQuery = "", conversationFindActiveIndex = -1, conversationFindNavigationRequestId = 0, onConversationFindMatchStateChange, searchResultHighlightRequest, onSearchResultHighlightDone, }: SessionPaneProps) {
     const { layer, sendCommand, attachmentPut, attachmentRead, attachmentReadRange, onRuntimeRestart, onRuntimeLifecycle, fileChanges, fileRewindPreview, } = useV4Conversation();
     const platform = useOptionalPlatform();
     const { conversationShareService, gitService, modelSelectionService, lcodeSessionService, lcodeTaskService, } = useServices();
@@ -816,6 +818,7 @@ export function SessionPane({ paneId, sessionId, openTrigger, rootSessionId, rea
     const timelineScrollMemoryKey = buildChatSessionScrollMemoryKey({ workspacePath, workspaceIdentity, paneId, sessionId, taskId: null, });
     const { agentStartupAllowed: draftAgentStartupAllowed, error: draftModelReadinessError, dismissError: dismissDraftModelReadinessError, ensureReadyForSend: ensureDraftModelReadyForSend, markProviderNotReady: markDraftProviderNotReady, } = useDraftModelReadinessGate({ workspacePath, workspaceIdentity, provider, sessionId, modelSelectionService, });
     const { composerDraft, modelSelectionRead, modelCatalogView, draftConfig, draftConfigRef, resolveInitialDraftConfig, handleDraftSelectModel, handleDraftSelectThought, handleDraftSelectSpeed, handleDraftSwitchMode, promoteComposerDraft, captureAcceptedModelSelection, replaceComposerDraft, updateComposerContent, } = useDraftConfigControl({
+        paneId,
         workspacePath,
         workspaceIdentity,
         provider,
@@ -863,7 +866,9 @@ export function SessionPane({ paneId, sessionId, openTrigger, rootSessionId, rea
             reportDraftCreated(createdSessionId, createSource ?? (groupedDraftTask ? "group" : "session"), messageId);
         }
         newlyCreatedSessionIdRef.current = createdSessionId;
-        useDraftExecutionStore.getState().reset(workspaceIdentity?.trim() || workspacePath);
+        if (paneId === V4_PRIMARY_PANE_ID) {
+            useDraftExecutionStore.getState().reset(workspaceIdentity?.trim() || workspacePath);
+        }
         promoteComposerDraft(createdSessionId);
         if (groupedDraftTask) {
             promoteGroupedDraftTask(workspacePath, createdSessionId, groupedDraftTask, workspaceIdentity);
@@ -3527,7 +3532,7 @@ export function SessionPane({ paneId, sessionId, openTrigger, rootSessionId, rea
               </span>) : null}
           </div>
         </div>) : null}
-      <ConversationHeader title={snapshot?.meta.title ?? ""} onSplitRight={onSplitRight} onSplitDown={onSplitDown} onClosePane={onClosePane} workspaceBadge={workspaceBadge}/>
+      <ConversationHeader title={snapshot?.meta.title ?? ""} onSplitRight={showSplitControls ? onSplitRight : undefined} onSplitDown={showSplitControls ? onSplitDown : undefined} onClosePane={onClosePane} workspaceBadge={workspaceBadge}/>
       {readOnly && snapshot ? <ReadOnlySessionTokenStats snapshot={snapshot}/> : null}
       {sessionId && !readOnly ? (<WorktreeManagementActions workspaceRemoteSessionId={remoteSessionId ?? undefined} key={sessionId} workspacePath={workspacePath} workspaceIdentity={workspaceIdentity} sessionId={sessionId} busy={snapshot?.control.phase === "running"} revision={snapshot?.control.phase}/>) : null}
       <div ref={conversationLayoutContainerRef} className="@container/conversation relative flex min-h-0 flex-1 flex-col">

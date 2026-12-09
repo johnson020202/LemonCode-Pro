@@ -702,6 +702,7 @@ async function bootstrapWebApp() {
         const services = await connectViaWebSocket(bootstrap.wsUrl, { onClose: () => handleClose(), });
         const autoReconnect = installLocalWebSocketAutoReconnect(bootstrap.wsUrl, (nextWs, bindClose) => {
             services.replaceSocket?.(nextWs);
+            window.dispatchEvent(new Event("lcode:ws-reconnected"));
             bindClose(() => autoReconnect.onInitialClose());
             window.dispatchEvent(new Event("online"));
         });

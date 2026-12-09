@@ -9,6 +9,10 @@ import type { LCodeSessionStoreState, ConfigOptionsStatus, ComposerMentionPrefil
 import { getTaskMeta, getWorkspaceState, getWorkspaceInitState, updateWorkspaceState } from "@/store/lcodeSessionStoreSelectors.js";
 type SetFn = (partial: LCodeSessionStoreState | Partial<LCodeSessionStoreState> | ((state: LCodeSessionStoreState) => LCodeSessionStoreState | Partial<LCodeSessionStoreState>)) => void;
 let groupedDraftSequence = 0;
+let lastManualDraftTimestamp = 0;
+export function getLastManualDraftTimestamp(): number {
+    return lastManualDraftTimestamp;
+}
 function createGroupedDraftId(createdAt: number): string {
     groupedDraftSequence += 1;
     return `grouped-draft-${createdAt}-${groupedDraftSequence}`;
@@ -254,6 +258,7 @@ export function createWorkspaceSlice(set: SetFn) {
                 : current, workspaceIdentity));
         },
         startDraft: (workspacePath: string, provider?: LCodeProvider, workspaceIdentity?: string, options?: { groupedDraftPlacement?: GroupedDraftTaskPlacement; createSource?: SessionCreateSource; resetDraft?: boolean; }) => {
+            lastManualDraftTimestamp = Date.now();
             const normalizedProvider = provider
                 ? normalizeAgentProviderToLCodeAgent(provider)
                 : undefined;

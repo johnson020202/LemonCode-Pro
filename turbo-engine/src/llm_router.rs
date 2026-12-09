@@ -124,11 +124,11 @@ impl LlmTurboRouter {
     pub fn new() -> Result<Arc<Self>> {
         let client = reqwest::Client::builder()
             .tcp_nodelay(true)
-            .pool_max_idle_per_host(32)
+            .pool_max_idle_per_host(64)
             .pool_idle_timeout(Duration::from_secs(300))
             .tcp_keepalive(Duration::from_secs(30))
             .connect_timeout(Duration::from_millis(2200))
-            .timeout(Duration::from_secs(180))
+            .read_timeout(Duration::from_secs(120))
             .build()?;
 
         let router = Arc::new(Self {
