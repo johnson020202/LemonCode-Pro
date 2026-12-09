@@ -6,7 +6,7 @@ type SettingsPluginNavigationOrigin = "plugin-store";
 const SETTINGS_SECTION_INTENT_KEY = "lcode-settings-section-intent", SETTINGS_USAGE_TAB_INTENT_KEY = "lcode-settings-usage-tab-intent", SETTINGS_PLUGIN_TAB_INTENT_KEY = "lcode-settings-plugin-tab-intent", SETTINGS_PLUGIN_ORIGIN_INTENT_KEY = "lcode-settings-plugin-origin-intent", SETTINGS_PLUGIN_SCOPE_KEY_INTENT_KEY = "lcode-settings-plugin-scope-key-intent";
 const SETTINGS_MODEL_PROVIDER_ID_INTENT_KEY = "lcode-settings-model-provider-id-intent";
 const SETTINGS_SECTION_INTENT_EVENT = "lcode:settings-section-intent", SETTINGS_LAST_SECTION_STORAGE_KEY = "lcode-settings-last-section";
-const HIDDEN_SETTINGS_SECTIONS = new Set<SettingsSectionId>([ "automations", "plugins", "workspaceFileSearch", "computerUse", ]);
+const HIDDEN_SETTINGS_SECTIONS = new Set<SettingsSectionId>([ "automations", "plugins", "workspaceFileSearch", ]);
 interface SettingsSectionIntentEventDetail {
     section: SettingsSectionId;
     pluginTab?: SettingsPluginTabTarget;

@@ -284,9 +284,13 @@ async function main(): Promise<void> {
     environmentConfigRoot: getAppConfigDir(),
     content,
   });
+  const authorityModeEnv = process.env.LCODE_SERVICE_AUTHORITY_MODE?.trim();
+  const serviceAuthorityMode =
+    authorityModeEnv === "desktop-local" ? ("desktop-local" as const) : undefined;
   const services = createLocalServices({
     lcodeBuiltinProviderConfigFilePath,
     providerProvisioningTargetEnabled: false,
+    ...(serviceAuthorityMode ? { serviceAuthorityMode } : {}),
   });
   createHttpServer(services, port, {
     host: "127.0.0.1",

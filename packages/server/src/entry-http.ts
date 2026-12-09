@@ -11,7 +11,13 @@ async function main(): Promise<void> {
   const lcodeBuiltinProviderConfigFilePath = await materializeBundledLCodeBuiltinProviderConfig({ environmentConfigRoot: getAppConfigDir(), content: readBundledLCodeBuiltinProviderConfig(), });
   const staticRoot = process.env["LCODE_WEB_STATIC_ROOT"]?.trim() || undefined;
   const authToken = process.env["LCODE_SERVER_AUTH_TOKEN"]?.trim() || undefined;
-  const services = createLocalServices({ lcodeBuiltinProviderConfigFilePath, providerProvisioningTargetEnabled: Boolean(authToken), });
+  const authorityModeEnv = process.env["LCODE_SERVICE_AUTHORITY_MODE"]?.trim();
+  const serviceAuthorityMode = authorityModeEnv === "desktop-local" ? "desktop-local" as const : undefined;
+  const services = createLocalServices({
+    lcodeBuiltinProviderConfigFilePath,
+    providerProvisioningTargetEnabled: Boolean(authToken),
+    ...(serviceAuthorityMode ? { serviceAuthorityMode } : {}),
+  });
   createHttpServer(services, port, { ...(host ? { host } : {}), ...(staticRoot ? { staticRoot, spaFallback: true } : {}), ...(authToken ? { authToken, authRequired: true } : {}), });
 }
 void main().catch((error: unknown) => {

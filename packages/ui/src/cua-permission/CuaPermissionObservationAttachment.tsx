@@ -58,8 +58,15 @@ async function runCuaPermissionPrompt(dependencies: CuaPermissionPromptDependenc
     const beforeConfirm = await readMissing();
     if (beforeConfirm.length === 0)
         return;
+    // Double-check after a brief warmup pause to eliminate false-positive permission
+    // dialogs while the persistent CUA Helper finishes initializing.
+    await new Promise((resolve) => setTimeout(resolve, 600));
     assertCuaPermissionPromptActive(dependencies);
-    if (!(await dependencies.confirm(beforeConfirm)))
+    const verifiedMissing = await readMissing();
+    if (verifiedMissing.length === 0)
+        return;
+    assertCuaPermissionPromptActive(dependencies);
+    if (!(await dependencies.confirm(verifiedMissing)))
         return;
     assertCuaPermissionPromptActive(dependencies);
     const afterConfirm = await readMissing();

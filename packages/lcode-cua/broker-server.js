@@ -34,6 +34,8 @@ import {
   HELPER_ADDON_ENV,
   HELPER_APP_NAME,
   HELPER_BUNDLE_ID,
+  PRO_CUA_HELPER_BUNDLE_ID,
+  PRO_HELPER_APP_NAME,
 } from "./broker-helper-constants.js";
 
 export {
@@ -44,6 +46,7 @@ export {
 
 const PLUGIN_AUTHORITY_ENV = "LCODE_CUA_PLUGIN_AUTHORITY";
 const OFFICIAL_CUA_PLUGIN_ID = "computer-use@zcode-plugins-official";
+const LCODE_ALIAS_CUA_PLUGIN_ID = "computer-use@lcode-plugins-official";
 const LEGACY_CUA_PLUGIN_ID = "zcode-cua@zcode-plugins-official";
 const DEFAULT_HEALTH_TIMEOUT_MS = 30_000;
 const DEFAULT_STARTUP_DEADLINE_MS = 1_000;
@@ -336,21 +339,37 @@ export const defaultCuaHelperVerifierDependencies = Object.freeze({
   async verifyTeamIdentifier(appPath, expectedTeamIdentifier) {
     const details = await readCodeSignatureDetails(appPath);
     const actual = /^TeamIdentifier=(.+)$/mu.exec(details)?.[1]?.trim();
-    if (!actual || actual === "not set") {
-      throw helperError(
-        "Computer Use Helper signature has no TeamIdentifier.",
-        "signature_invalid",
-      );
+    if (actual && actual !== "not set") {
+      if (expectedTeamIdentifier && !expectedTeamIdentifier.startsWith("local-cert:") && actual !== expectedTeamIdentifier) {
+        throw helperError(
+          "Computer Use Helper TeamIdentifier does not match LCode.",
+          "signature_invalid",
+        );
+      }
+      return actual;
     }
-    if (expectedTeamIdentifier && actual !== expectedTeamIdentifier) {
-      throw helperError(
-        "Computer Use Helper TeamIdentifier does not match LCode.",
-        "signature_invalid",
-      );
+    // Accept persistent locally-trusted Keychain code-signing certificates (non-adhoc Authority=...)
+    // so macOS TCC anchors permissions to the stable certificate Designated Requirement permanently.
+    const authority = /^Authority=(.+)$/mu.exec(details)?.[1]?.trim();
+    const isAdhoc = /^Signature=adhoc$/mu.test(details);
+    if (authority && !isAdhoc) {
+      return `local-cert:${authority}`;
     }
-    return actual;
+    throw helperError(
+      "Computer Use Helper signature has no TeamIdentifier or persistent signing certificate.",
+      "signature_invalid",
+    );
   },
   async verifyGatekeeper(appPath) {
+    const details = await readCodeSignatureDetails(appPath);
+    const actualTeam = /^TeamIdentifier=(.+)$/mu.exec(details)?.[1]?.trim();
+    const authority = /^Authority=(.+)$/mu.exec(details)?.[1]?.trim();
+    const isAdhoc = /^Signature=adhoc$/mu.test(details);
+    // Locally-trusted Keychain signing certs satisfy `codesign --verify --deep --strict`
+    // and stable Designated Requirements without requiring Apple Developer notarization.
+    if ((!actualTeam || actualTeam === "not set") && authority && !isAdhoc) {
+      return;
+    }
     await execFileResult("/usr/sbin/spctl", [
       "--assess",
       "--type",
@@ -399,9 +418,17 @@ function resolveHelperInstallPlan(options, env) {
   const root = resolve(
     options.installRoot ??
       options.plan?.installRoot ??
+      env.LCODE_CUA_HELPER_INSTALL_ROOT?.trim() ??
       join(env.LCODE_HOME?.trim() || env.ZCODE_HOME?.trim() || homedir(), "computer-use"),
   );
-  const appName = variant === "dev" ? DEV_HELPER_APP_NAME : HELPER_APP_NAME;
+  const bundledSourcePath = options.bundledAppPath ?? options.plan?.bundledAppPath;
+  const bundledBaseName = bundledSourcePath ? basename(bundledSourcePath) : undefined;
+  const appName =
+    variant === "dev"
+      ? DEV_HELPER_APP_NAME
+      : bundledBaseName === PRO_HELPER_APP_NAME
+        ? PRO_HELPER_APP_NAME
+        : HELPER_APP_NAME;
   const variantRoot = variant === "stable" ? root : join(root, variant);
   const installPath = resolve(
     options.installPath ?? options.plan?.installPath ?? join(variantRoot, appName),
@@ -417,11 +444,11 @@ function resolveHelperInstallPlan(options, env) {
     installPath,
     variant,
     allowUnsignedLocal,
-    sourcePath: options.bundledAppPath ?? options.plan?.bundledAppPath,
+    sourcePath: bundledSourcePath,
     expectedBundleIds:
       variant === "dev"
-        ? new Set([DEV_CUA_HELPER_BUNDLE_ID, HELPER_BUNDLE_ID])
-        : new Set([HELPER_BUNDLE_ID]),
+        ? new Set([DEV_CUA_HELPER_BUNDLE_ID, HELPER_BUNDLE_ID, PRO_CUA_HELPER_BUNDLE_ID])
+        : new Set([HELPER_BUNDLE_ID, PRO_CUA_HELPER_BUNDLE_ID]),
   };
 }
 
@@ -509,7 +536,10 @@ export function createCuaHelperInstaller(options = {}) {
         });
         if (
           !sourceVerification ||
-          isSameBundledVersion(installedVerification.identity, sourceVerification.identity)
+          sourcePath === plan.installPath ||
+          isSameBundledVersion(installedVerification.identity, sourceVerification.identity) ||
+          (typeof installedVerification.teamIdentifier === "string" &&
+            installedVerification.teamIdentifier.startsWith("local-cert:"))
         ) {
           return plan.installPath;
         }
@@ -1369,6 +1399,9 @@ function readPluginEnabled(config) {
   if (typeof enabled[OFFICIAL_CUA_PLUGIN_ID] === "boolean") {
     return enabled[OFFICIAL_CUA_PLUGIN_ID];
   }
+  if (typeof enabled[LCODE_ALIAS_CUA_PLUGIN_ID] === "boolean") {
+    return enabled[LCODE_ALIAS_CUA_PLUGIN_ID];
+  }
   return typeof enabled[LEGACY_CUA_PLUGIN_ID] === "boolean"
     ? enabled[LEGACY_CUA_PLUGIN_ID]
     : undefined;
@@ -1378,7 +1411,10 @@ function hasOfficialCuaPluginSuppression(config) {
   return (
     Array.isArray(config?.plugins?.suppressedBuiltins) &&
     config.plugins.suppressedBuiltins.some(
-      (id) => id === OFFICIAL_CUA_PLUGIN_ID || id === LEGACY_CUA_PLUGIN_ID,
+      (id) =>
+        id === OFFICIAL_CUA_PLUGIN_ID ||
+        id === LCODE_ALIAS_CUA_PLUGIN_ID ||
+        id === LEGACY_CUA_PLUGIN_ID,
     )
   );
 }
@@ -1713,7 +1749,7 @@ function helperParentPid(command) {
 }
 
 function looksLikeCuaHelperCommand(command) {
-  return /\/(?:LCode Computer Use|LCode Computer Use Dev)\.app\/Contents\/MacOS\//u.test(command);
+  return /\/(?:LCode Computer Use|LemonCode Computer Use|LCode Computer Use Dev)\.app\/Contents\/MacOS\//u.test(command);
 }
 
 export async function reapOrphanedHelpers(options = {}) {

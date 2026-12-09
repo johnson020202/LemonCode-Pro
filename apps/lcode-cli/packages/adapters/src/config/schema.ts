@@ -131,6 +131,7 @@ const pluginsSchema = z.object({
   suppressedBuiltins: z.array(z.string().min(1)).optional(),
 });
 export const LEGACY_CUA_PLUGIN_ID = "zcode-cua@zcode-plugins-official";
+export const LCODE_ALIAS_CUA_PLUGIN_ID = "computer-use@lcode-plugins-official";
 export const CANONICAL_CUA_PLUGIN_ID = "computer-use@zcode-plugins-official";
 export function canonicalizePluginId(pluginId: string): string {
   return pluginId === LEGACY_CUA_PLUGIN_ID ? CANONICAL_CUA_PLUGIN_ID : pluginId;
@@ -317,6 +318,11 @@ function normalizePluginConfig(
       enabledPlugins[CANONICAL_CUA_PLUGIN_ID] = enabledPlugins[LEGACY_CUA_PLUGIN_ID];
     }
     delete enabledPlugins[LEGACY_CUA_PLUGIN_ID];
+  }
+  if (enabledPlugins?.[LCODE_ALIAS_CUA_PLUGIN_ID] !== undefined) {
+    if (enabledPlugins[CANONICAL_CUA_PLUGIN_ID] === undefined) {
+      enabledPlugins[CANONICAL_CUA_PLUGIN_ID] = enabledPlugins[LCODE_ALIAS_CUA_PLUGIN_ID];
+    }
   }
   const suppressedBuiltins = plugins.suppressedBuiltins
     ? plugins.suppressedBuiltins.reduce<string[]>((ids, id) => {

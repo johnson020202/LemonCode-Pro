@@ -63,6 +63,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNa
         env["LCODE_SERVER_PORT"] = "\(upstreamPort)"
         env["LCODE_ANDROID_RUNTIME_ROOT"] = runtimeDir.path
         env["LCODE_WEB_STATIC_ROOT"] = runtimeDir.appendingPathComponent("www").path
+        env["LCODE_SERVICE_AUTHORITY_MODE"] = "desktop-local"
+        let cuaInstallRoot = "\(proDataDir)/computer-use"
+        env["LCODE_CUA_HELPER_INSTALL_ROOT"] = cuaInstallRoot
+        let cuaHelperCandidates = [
+            "\(cuaInstallRoot)/LCode Computer Use.app",
+            resourcesDir.appendingPathComponent("cua-helper/LCode Computer Use.app").path,
+            "/Applications/LCode.app/Contents/Resources/cua-helper/LCode Computer Use.app",
+            "\(home)/.lcode/computer-use/LCode Computer Use.app"
+        ]
+        for candidate in cuaHelperCandidates {
+            if FileManager.default.fileExists(atPath: candidate) {
+                env["LCODE_CUA_BUNDLED_HELPER_APP_PATH"] = candidate
+                break
+            }
+        }
 
         if let nodeBin = resolveNodeBinary() {
             let entryMjs = runtimeDir.appendingPathComponent("entry-http.mjs")
@@ -103,6 +118,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNa
           window.__lemonFileResolve = resolve;
           window.webkit.messageHandlers.lemonDesktop.postMessage({ action: 'pickFile' });
         });
+        window.__lemonOpenCuaSettings = (kind) => {
+          window.webkit.messageHandlers.lemonDesktop.postMessage({ action: 'openCuaSettings', kind: kind || 'accessibility' });
+        };
         """
         cfg.userContentController.addUserScript(WKUserScript(source: bridgeJs, injectionTime: .atDocumentStart, forMainFrameOnly: true))
 
@@ -191,6 +209,23 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNa
                 let escaped = path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
                 let js = path.isEmpty ? "window.__lemonFileResolve && window.__lemonFileResolve(null)" : "window.__lemonFileResolve && window.__lemonFileResolve('\(escaped)')"
                 self.webView.evaluateJavaScript(js, completionHandler: nil)
+            }
+        } else if action == "openCuaSettings" {
+            let kind = (dict["kind"] as? String) ?? "accessibility"
+            let home = FileManager.default.homeDirectoryForCurrentUser.path
+            let persistentHelper = "\(home)/.lemoncode-pro/computer-use/LCode Computer Use.app"
+            if FileManager.default.fileExists(atPath: persistentHelper) {
+                let reqProc = Process()
+                reqProc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+                let reqSock = "/tmp/lcode-perm-\(UUID().uuidString.prefix(8)).sock"
+                reqProc.arguments = ["-n", persistentHelper, "--args", "--socket", reqSock, "--permission-request", kind]
+                try? reqProc.run()
+            }
+            let urlStr = kind == "screen_recording"
+                ? "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+                : "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+            if let url = URL(string: urlStr) {
+                NSWorkspace.shared.open(url)
             }
         }
     }

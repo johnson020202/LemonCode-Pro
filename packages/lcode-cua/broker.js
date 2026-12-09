@@ -1,5 +1,5 @@
 /* oxlint-disable max-lines -- Client framing and server protocol helpers share one public broker contract in this module. */
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -587,8 +587,12 @@ export function mintBrokerSocketPath(options = {}) {
   if ((options.platform ?? process.platform) === "win32") {
     return `\\\\.\\pipe\\lcode-cua-broker-${randomUUID()}`;
   }
+  // macOS sockaddr_un.sun_path has a strict 104-byte limit (including NUL + ".pip" suffix).
+  // Keep socket filename compact (lcode-<16 chars>.sock) and fall back to /tmp if dir is too long.
   const dir = typeof options.dir === "string" ? options.dir : tmpdir();
-  return join(dir, `lcode-cua-broker-${randomUUID()}.sock`);
+  const filename = `lcode-${randomBytes(12).toString("base64url")}.sock`;
+  const candidate = join(dir, filename);
+  return Buffer.byteLength(candidate) + 8 >= 104 ? join("/tmp", filename) : candidate;
 }
 
 export function resolveBrokerSocketPath(options = {}) {

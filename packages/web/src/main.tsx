@@ -301,6 +301,24 @@ function createWebPlatform(): IPlatformService {
                     const r = await fetch("/turbo/pairing/test", { method: "POST" });
                     return r.json();
                 },
+                openCuaPermissionOnboarding: async (options?: { initialPermission?: string; requiredPermissions?: string[]; operationId?: string; }) => {
+                    const perm = options?.initialPermission ?? options?.requiredPermissions?.[0] ?? "accessibility";
+                    const w = window as unknown as { __lemonOpenCuaSettings?: (kind: string) => void; };
+                    if (typeof w.__lemonOpenCuaSettings === "function") {
+                        w.__lemonOpenCuaSettings(perm);
+                    }
+                    else {
+                        const url = perm === "screen_recording"
+                            ? "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+                            : "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+                        await fetch("/turbo/dialog/open-external", {
+                            method: "POST",
+                            headers: { "content-type": "application/json" },
+                            body: JSON.stringify({ url }),
+                        }).catch(() => { });
+                    }
+                    return { success: true, returnedFromSettings: true };
+                },
             }
             : {}),
         ...(typeof window.lemonAndroid?.postMessage === "function"

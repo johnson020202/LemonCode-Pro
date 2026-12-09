@@ -1,7 +1,10 @@
 export const HELPER_APP_NAME = "LCode Computer Use.app";
+export const PRO_HELPER_APP_NAME = "LemonCode Computer Use.app";
 export const DEV_HELPER_APP_NAME = "LCode Computer Use Dev.app";
 export const HELPER_DISPLAY_NAME = "LCode Computer Use";
+export const PRO_HELPER_DISPLAY_NAME = "LemonCode Computer Use";
 export const HELPER_BUNDLE_ID = "dev.lcode.cua-helper";
+export const PRO_CUA_HELPER_BUNDLE_ID = "com.lemoncode.pro.cua-helper";
 export const DEV_CUA_HELPER_BUNDLE_ID = "dev.lcode.cua-helper.dev";
 export const HELPER_ADDON_ENV = "LCODE_CUA_HELPER_ADDON";
 export const HELPER_CONTROL_PROTOCOL = "lcode-cua-windows-dev/v1";
