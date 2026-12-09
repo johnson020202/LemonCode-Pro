@@ -54,6 +54,10 @@ fn main() {
             .env("LCODE_TURBO_PORT", GATEWAY_PORT.to_string())
             .env("LCODE_ANDROID_RUNTIME_ROOT", &runtime_dir)
             .env("LCODE_WEB_STATIC_ROOT", &www_dir);
+        if let Ok(user_profile) = std::env::var("USERPROFILE") {
+            let pro_base = PathBuf::from(user_profile).join(".lemoncode-pro");
+            scmd.env("LCODE_DATA_BASE_DIR", &pro_base);
+        }
         #[cfg(target_os = "windows")]
         scmd.creation_flags(CREATE_NO_WINDOW);
         server_child = scmd.spawn().ok();

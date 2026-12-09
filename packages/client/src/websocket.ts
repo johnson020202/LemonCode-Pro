@@ -3,6 +3,7 @@ import type { IServiceAccessor } from "@lcode/services";
 import { RemoteServiceAccess } from "./remoteServiceAccess.js";
 export type RemoteWebServiceAccess = IServiceAccessor & Pick<ChannelClient, "dispose"> & {
     replaceSocket?: (ws: WebSocket, onClose?: (event: WebSocketConnectionCloseEvent) => void) => void;
+    resumeSocketSeamless?: (ws: WebSocket, onClose?: (event: WebSocketConnectionCloseEvent) => void) => void;
     adoptConnectionFrom?: (other: RemoteWebServiceAccess) => void;
 };
 export interface WebSocketConnectionCloseEvent { code: number; reason: string; wasClean: boolean; }
@@ -21,7 +22,10 @@ function wrapBrowserWebSocket(ws: WebSocket): ISocket {
     const onEnd = new Emitter<void>();
     ws.binaryType = "arraybuffer";
     ws.addEventListener("message", (e) => {
-        onData.fire(VSBuffer.wrap(new Uint8Array(e.data as ArrayBuffer)));
+        if (!(e.data instanceof ArrayBuffer) || e.data.byteLength === 0) {
+            return;
+        }
+        onData.fire(VSBuffer.wrap(new Uint8Array(e.data)));
     });
     ws.addEventListener("close", () => {
         onClose.fire();
@@ -55,6 +59,14 @@ function bindWebSocketListeners(ws: WebSocket, onClose?: (event: WebSocketConnec
     ws.addEventListener("close", (event) => {
         onClose?.({ code: event.code, reason: event.reason, wasClean: event.wasClean, });
     });
+}
+export function connectViaExistingWebSocket(ws: WebSocket, options?: WebSocketConnectionOptions): RemoteWebServiceAccess {
+    if (options?.onClose) {
+        bindWebSocketListeners(ws, options.onClose);
+    }
+    options?.onOpenSocket?.(ws);
+    const socket = wrapBrowserWebSocket(ws);
+    return connectViaProtocolWithSocket(new SocketProtocol(socket), socket);
 }
 export function connectViaWebSocket(wsUrl: string, options?: WebSocketConnectionOptions): Promise<RemoteWebServiceAccess> {
     return new Promise((resolve, reject) => {
@@ -122,6 +134,20 @@ function connectViaProtocolWithSocket(initialProtocol: IMessagePassingProtocol, 
                     nextSocket.dispose();
                 },
             });
+        },
+        resumeSocketSeamless: (nextWs: WebSocket, onClose?: (event: WebSocketConnectionCloseEvent) => void) => {
+            if (onClose) {
+                bindWebSocketListeners(nextWs, onClose);
+            }
+            disposeActiveTransport();
+            const nextSocket = wrapBrowserWebSocket(nextWs);
+            const nextProtocol = new SocketProtocol(nextSocket);
+            activeProtocol = nextProtocol;
+            activeSocket = nextSocket;
+            ownsTransport = true;
+            handle.protocol = nextProtocol;
+            handle.socket = nextSocket;
+            client.resumeProtocolSeamless(nextProtocol);
         },
         adoptConnectionFrom: (other: RemoteWebServiceAccess) => {
             const otherHandle = CONNECTION_HANDLES.get(other);

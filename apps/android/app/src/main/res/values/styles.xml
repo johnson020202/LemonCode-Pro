@@ -7,9 +7,13 @@
         <item name="android:windowBackground">@color/background</item>
         <item name="android:textColorPrimary">@color/foreground</item>
         <item name="android:textColorSecondary">@color/foreground_subtle</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+        <item name="android:windowTranslucentStatus">false</item>
+        <item name="android:windowTranslucentNavigation">false</item>
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:statusBarColor">@android:color/transparent</item>
-        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:statusBarColor">#000000</item>
+        <item name="android:navigationBarColor">#000000</item>
+        <item name="android:forceDarkAllowed">false</item>
         <item name="android:windowActionModeOverlay">true</item>
         <!-- iOS 观感：弹窗不再使用 Material 默认的方角与高对比边框。 -->
         <item name="android:alertDialogTheme">@style/Theme.LemonCode.Dialog</item>

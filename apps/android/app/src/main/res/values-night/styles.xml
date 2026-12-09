@@ -1,19 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- 夜间模式保持与主样式 100% 一致的纯黑沉浸系统栏与高对比度浅色状态栏图标，禁止 ROM ForceDark 把纯黑渲染为深灰 -->
     <style name="Theme.LemonCode" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:colorAccent">@color/primary</item>
         <item name="android:windowBackground">@color/background</item>
         <item name="android:textColorPrimary">@color/foreground</item>
         <item name="android:textColorSecondary">@color/foreground_subtle</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+        <item name="android:windowTranslucentStatus">false</item>
+        <item name="android:windowTranslucentNavigation">false</item>
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:statusBarColor">@color/background</item>
-        <item name="android:navigationBarColor">@color/background</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:statusBarColor">#000000</item>
+        <item name="android:navigationBarColor">#000000</item>
+        <item name="android:forceDarkAllowed">false</item>
         <item name="android:windowActionModeOverlay">true</item>
-    </style>
-    <style name="Button.LemonCode" parent="android:style/Widget.Material.Button">
-        <item name="android:textSize">@dimen/text_ui_base</item>
-        <item name="android:textAllCaps">false</item>
-        <item name="android:minHeight">@dimen/touch_target</item>
+        <item name="android:alertDialogTheme">@style/Theme.LemonCode.Dialog</item>
     </style>
 </resources>

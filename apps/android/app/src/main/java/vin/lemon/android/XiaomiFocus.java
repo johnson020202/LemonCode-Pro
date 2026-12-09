@@ -175,7 +175,7 @@ final class XiaomiFocus {
                     .put("textInfo", new JSONObject()
                             .put("title", word)
                             .put("content", "")
-                            .put("showHighlightColor", false)
+                            .put("showHighlightColor", true)
                             .put("narrowFont", false));
 
             JSONObject paramIsland = new JSONObject()

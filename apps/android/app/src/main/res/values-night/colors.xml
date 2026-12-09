@@ -1,7 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="background">#161616</color>
+    <!-- 纯正 OLED 纯黑底色（#000000），彻底消除深色模式下顶部状态栏 #161616 泛灰割裂带 -->
+    <color name="background">#000000</color>
+    <color name="background_grouped">#121316</color>
+    <color name="separator">#2C2D32</color>
     <color name="foreground">#FFFFFF</color>
-    <color name="foreground_subtle">#B8B8B8</color>
+    <color name="foreground_subtle">#B8BCC4</color>
+    <color name="foreground_tertiary">#6E737D</color>
     <color name="primary">#FFFFFF</color>
+    <color name="notification_accent">#10B981</color>
 </resources>

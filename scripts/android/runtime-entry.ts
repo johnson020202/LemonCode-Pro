@@ -1,33 +1,280 @@
-// Android 独立运行入口：不连接桌面，直接在手机内启动上游本地服务端
-// （文件、Git、会话、Agent、MCP、插件均由本进程与其子进程执行）。
-// 与其他入口的差异仅在于内置 Provider 配置来自随包 JSON 文件，而不是构建期常量，
-// 因为该 JSON 含反引号与转义序列，内联进 ESM bundle 会破坏模板字符串。
-import { existsSync } from "node:fs";
+// 跨平台统一本地服务端入口（macOS / Windows / Android）：
+// 1) 桌面端自动无损继承既有 ~/.lcode/v2 模型凭证、OAuth 多账号池、提示词库与历史项目至独立目录 ~/.lemoncode-pro；
+// 2) 自动将个人与继承供应商接入本地 Rust LlmTurboRouter (/turbo/v1/{providerId})，享受 HTTP/2 连接池预热、
+//    亚毫秒级确定性缓存与 429/5xx 毫秒级多 Key / 跨渠道自动无感故障切换。
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { homedir, platform, userInfo } from "node:os";
+import { join, resolve } from "node:path";
 import { migrateHomeBrandDataRootSync } from "../../packages/shared/src/node.js";
 import {
   createLocalServices,
   getAppConfigDir,
   getDataBaseDir,
   materializeLCodeBuiltinProviderConfig,
+  setDataBaseDir,
 } from "../../packages/services/src/node.js";
 import { createHttpServer } from "../../packages/server/src/http.js";
 
+function decryptLCodeV2Value(val: string, keyBuf: Buffer): string | null {
+  const prefix = "enc:lcode:v2:";
+  if (!val.startsWith(prefix)) return null;
+  const parts = val.slice(prefix.length).split(".");
+  if (parts.length !== 3) return null;
+  const iv = Buffer.from(parts[0]!, "base64url");
+  const tag = Buffer.from(parts[1]!, "base64url");
+  const ct = Buffer.from(parts[2]!, "base64url");
+  const decipher = createDecipheriv("aes-256-gcm", keyBuf, iv);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(ct), decipher.final()]).toString("utf8");
+}
+
+function encryptV1Value(plainText: string, home: string): string {
+  let username = "unknown";
+  try {
+    username = userInfo().username;
+  } catch {}
+  const secret =
+    process.env.LCODE_CREDENTIAL_SECRET ||
+    `lcode-credential-fallback:${platform()}:${home}:${username}`;
+  const key = createHash("sha256").update(secret).digest();
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  const enc = Buffer.concat([cipher.update(plainText, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `enc:v1:${iv.toString("base64url")}.${tag.toString("base64url")}.${enc.toString("base64url")}`;
+}
+
+function bootstrapDesktopInheritedProfile(runtimeRoot: string, turboPort: number): void {
+  const home = homedir();
+  const proDataBase = join(home, ".lemoncode-pro");
+  const explicitBase = process.env.LCODE_DATA_BASE_DIR?.trim();
+  // Android 端显式传入应用私有 data 目录；桌面端（未传或传 ~/.lemoncode-pro）启用隔离目录并自动继承 ~/.lcode/v2
+  if (explicitBase && resolve(explicitBase) !== resolve(proDataBase)) return;
+  const srcV2 = join(home, ".lcode", "v2");
+  const dstLcode = join(proDataBase, ".lcode");
+  const dstV2 = join(dstLcode, "v2");
+  mkdirSync(dstV2, { recursive: true });
+
+  for (const fname of [
+    "onboarding-record.json",
+    "prompt-library.json",
+    "sidebar-organization.json",
+    "setting.json",
+  ]) {
+    const s = join(srcV2, fname);
+    const d = join(dstV2, fname);
+    if (existsSync(s) && !existsSync(d)) {
+      try {
+        copyFileSync(s, d);
+      } catch {}
+    }
+  }
+  const srcAgentsMd = join(home, ".lcode", "AGENTS.md");
+  const dstAgentsMd = join(dstLcode, "AGENTS.md");
+  if (existsSync(srcAgentsMd) && !existsSync(dstAgentsMd)) {
+    try {
+      copyFileSync(srcAgentsMd, dstAgentsMd);
+    } catch {}
+  }
+
+  let oauthAccounts: Array<Record<string, any>> = [];
+  const srcCredFile = join(srcV2, "credentials.json");
+  const srcKeyFile = join(srcV2, "credentials.key");
+  const dstCredFile = join(dstV2, "credentials.json");
+  if (existsSync(srcCredFile) && existsSync(srcKeyFile)) {
+    try {
+      const keyJson = JSON.parse(readFileSync(srcKeyFile, "utf8")) as { key: string };
+      const keyBuf = Buffer.from(keyJson.key, "base64url");
+      const rawCreds = JSON.parse(readFileSync(srcCredFile, "utf8")) as Record<string, unknown>;
+      const migratedCreds: Record<string, string> = existsSync(dstCredFile)
+        ? (JSON.parse(readFileSync(dstCredFile, "utf8")) as Record<string, string>)
+        : {};
+      for (const [k, v] of Object.entries(rawCreds)) {
+        if (typeof v === "string" && v.startsWith("enc:lcode:v2:")) {
+          const pt = decryptLCodeV2Value(v, keyBuf);
+          if (pt !== null) {
+            migratedCreds[k] = encryptV1Value(pt, home);
+            if (k === "model-provider-oauth-accounts-v1") {
+              try {
+                const parsed = JSON.parse(pt) as { accounts?: Array<Record<string, any>> };
+                if (Array.isArray(parsed?.accounts)) oauthAccounts = parsed.accounts;
+              } catch {}
+            }
+          }
+        } else if (typeof v === "string" && !(k in migratedCreds)) {
+          migratedCreds[k] = v;
+        }
+      }
+      writeFileSync(dstCredFile, JSON.stringify(migratedCreds, null, 2) + "\n", { mode: 0o600 });
+    } catch {}
+  }
+
+  const srcProvFile = join(srcV2, "provider_config.json");
+  const dstUpstreamProvFile = join(dstV2, "provider_config.upstream.json");
+  const dstProvFile = join(dstV2, "provider_config.json");
+  if (existsSync(srcProvFile)) {
+    try {
+      const doc = JSON.parse(readFileSync(srcProvFile, "utf8")) as Record<string, any>;
+      const cfg = doc?.config ?? {};
+      const providerOrder: string[] = Array.isArray(cfg.providerOrder) ? [...cfg.providerOrder] : [];
+      const rawRules: Array<Record<string, any>> = Array.isArray(
+        cfg?.providerConfigRules?.providerRules,
+      )
+        ? cfg.providerConfigRules.providerRules
+        : [];
+      const ALLOWED = new Set([
+        "group",
+        "enabled",
+        "access",
+        "api",
+        "builtinModelIds",
+        "personalModelIds",
+        "excludedModelIds",
+        "modelOrder",
+      ]);
+
+      const upstreamRules: Array<Record<string, any>> = [];
+      for (const rule of rawRules) {
+        if (!rule || typeof rule !== "object") continue;
+        const rcfg = rule.config && typeof rule.config === "object" ? rule.config : {};
+        const nextCfg: Record<string, unknown> = {};
+        for (const [ck, cv] of Object.entries(rcfg)) {
+          if (ALLOWED.has(ck)) nextCfg[ck] = cv;
+        }
+        if (Object.keys(nextCfg).length === 0) continue;
+        upstreamRules.push({ ...rule, config: nextCfg });
+      }
+
+      const byChannel = new Map<
+        string,
+        { baseUrl: string; tokens: Array<Record<string, unknown>>; modelIds: string[] }
+      >();
+      for (const acc of oauthAccounts) {
+        if (!acc?.enabled || acc?.authorizationStatus === "expired") continue;
+        const token = acc?.grant?.access;
+        const models: Array<Record<string, any>> = Array.isArray(acc?.models) ? acc.models : [];
+        const baseUrl = models.find((m) => typeof m?.baseURL === "string")?.baseURL;
+        if (!token || !baseUrl || !acc.channelId) continue;
+        if (!byChannel.has(acc.channelId)) {
+          byChannel.set(acc.channelId, { baseUrl, tokens: [], modelIds: [] });
+        }
+        const entry = byChannel.get(acc.channelId)!;
+        entry.tokens.push({
+          id: `key-oauth-${entry.tokens.length + 1}`,
+          label: acc.displayName || `${acc.channelId} ${entry.tokens.length + 1}`,
+          apiKey: token,
+          enabled: true,
+        });
+        for (const m of models) {
+          if (typeof m?.id === "string" && !entry.modelIds.includes(m.id)) {
+            entry.modelIds.push(m.id);
+          }
+        }
+      }
+
+      for (const [channelId, info] of byChannel.entries()) {
+        const synthId = `inherited-oauth-${channelId}`;
+        if (!upstreamRules.some((r) => r.providerId === synthId)) {
+          const display =
+            channelId === "workbuddy-ai"
+              ? "WorkBuddy AI (OAuth)"
+              : channelId === "workbuddy"
+                ? "WorkBuddy (OAuth)"
+                : `${channelId} (OAuth)`;
+          upstreamRules.push({
+            providerId: synthId,
+            providerName: display,
+            config: {
+              group: "standard-personal",
+              access: { type: "api-key", apiKey: info.tokens[0]!.apiKey, apiKeys: info.tokens },
+              api: { type: "openai-chat-completions", baseUrl: info.baseUrl },
+              personalModelIds: info.modelIds,
+              excludedModelIds: [],
+              modelOrder: info.modelIds,
+            },
+          });
+          if (!providerOrder.includes(synthId)) providerOrder.push(synthId);
+        }
+      }
+
+      // Write raw upstream definitions for Rust `LlmTurboRouter`
+      const upstreamDoc = {
+        ...doc,
+        config: {
+          ...cfg,
+          providerOrder,
+          providerConfigRules: { ...(cfg.providerConfigRules || {}), providerRules: upstreamRules },
+        },
+      };
+      writeFileSync(dstUpstreamProvFile, JSON.stringify(upstreamDoc, null, 2) + "\n", {
+        mode: 0o600,
+      });
+
+      // Route OpenAI-compatible channels through local Rust Turbo AI Router (`http://127.0.0.1:<turboPort>/turbo/v1/<providerId>`)
+      const clientRules = upstreamRules.map((rule) => {
+        if (
+          turboPort > 0 &&
+          rule?.config?.api?.type === "openai-chat-completions" &&
+          typeof rule.providerId === "string"
+        ) {
+          return {
+            ...rule,
+            config: {
+              ...rule.config,
+              api: {
+                ...rule.config.api,
+                baseUrl: `http://127.0.0.1:${turboPort}/turbo/v1/${encodeURIComponent(rule.providerId)}`,
+              },
+            },
+          };
+        }
+        return rule;
+      });
+
+      const clientDoc = {
+        ...doc,
+        config: {
+          ...cfg,
+          providerOrder,
+          providerConfigRules: { ...(cfg.providerConfigRules || {}), providerRules: clientRules },
+        },
+      };
+      writeFileSync(dstProvFile, JSON.stringify(clientDoc, null, 2) + "\n", { mode: 0o600 });
+    } catch {}
+  }
+
+  setDataBaseDir(proDataBase);
+  process.env.LCODE_DATA_BASE_DIR = proDataBase;
+  process.env.LCODE_UPSTREAM_PROVIDER_CONFIG_FILE = dstUpstreamProvFile;
+  process.env.LCODE_PERSONAL_PROVIDER_CONFIG_FILE = dstProvFile;
+  process.env.LCODE_BUILTIN_PROVIDER_CONFIG_FILE = resolve(runtimeRoot, "lcode-builtin.json");
+}
+
 async function main(): Promise<void> {
   const runtimeRoot = resolve(process.env.LCODE_ANDROID_RUNTIME_ROOT?.trim() || process.cwd());
+  const turboPort = Number(process.env.LCODE_TURBO_PORT || 0);
+  bootstrapDesktopInheritedProfile(runtimeRoot, turboPort);
+
   if (!process.env.LCODE_AGENT_SERVER_COMMAND?.trim()) {
-    for (const candidate of [resolve(runtimeRoot, "lcode.cjs"), resolve(runtimeRoot, "server/lcode.cjs")]) {
+    for (const candidate of [
+      resolve(runtimeRoot, "lcode.cjs"),
+      resolve(runtimeRoot, "server/lcode.cjs"),
+    ]) {
       if (existsSync(candidate)) {
         process.env.LCODE_AGENT_SERVER_COMMAND = process.execPath;
-        process.env.LCODE_AGENT_SERVER_ARGS_JSON = JSON.stringify([candidate, "app-server", "--stdio"]);
+        process.env.LCODE_AGENT_SERVER_ARGS_JSON = JSON.stringify([
+          candidate,
+          "app-server",
+          "--stdio",
+        ]);
         break;
       }
     }
   }
   const staticRoot = process.env.LCODE_WEB_STATIC_ROOT?.trim() || undefined;
   const port = Number(process.env.LCODE_SERVER_PORT || 0);
-  // 0 表示由内核分配空闲端口；Android 端从标准日志行的 http:// 地址回读实际端口。
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error("LCODE_SERVER_PORT must be a valid TCP port");
   }
@@ -41,11 +288,18 @@ async function main(): Promise<void> {
     lcodeBuiltinProviderConfigFilePath,
     providerProvisioningTargetEnabled: false,
   });
-  // 仅回环监听：手机本机 WebView 访问，不接受外部设备直连。
   createHttpServer(services, port, {
     host: "127.0.0.1",
     ...(staticRoot ? { staticRoot, spaFallback: true } : {}),
   });
+
+  if (turboPort > 0) {
+    setTimeout(() => {
+      void fetch(`http://127.0.0.1:${turboPort}/turbo/llm/reload`, { method: "POST" }).catch(
+        () => {},
+      );
+    }, 600);
+  }
   console.info("[android-runtime] runtime ready");
 }
 

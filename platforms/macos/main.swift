@@ -50,7 +50,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNa
 
         var env = ProcessInfo.processInfo.environment
         let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let proDataDir = "\(home)/.lemoncode-pro"
         env["PATH"] = "\(home)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:" + (env["PATH"] ?? "")
+        env["LCODE_DATA_BASE_DIR"] = proDataDir
+        env["LCODE_PERSONAL_PROVIDER_CONFIG_FILE"] = "\(proDataDir)/.lcode/v2/provider_config.json"
+        env["LCODE_UPSTREAM_PROVIDER_CONFIG_FILE"] = "\(proDataDir)/.lcode/v2/provider_config.upstream.json"
         env["LCODE_TURBO_PORT"] = "\(gatewayPort)"
         env["LCODE_SERVER_PORT"] = "\(upstreamPort)"
         env["LCODE_ANDROID_RUNTIME_ROOT"] = runtimeDir.path

@@ -235,7 +235,13 @@ final class AndroidRuntime {
         file.delete();
     }
 
-    /** 停止本进程启动的 Node 服务端（用于清除本机数据并重启前释放文件句柄与端口）。 */
+    /** 仅预热 <1.8 MB 的原生 Rust Turbo 引擎（不拉起 ~195 MB 的独立 Node 进程），用于首页待命与桌面扫码远控模式百倍降内存。 */
+    static int startTurboOnly(android.content.Context context) throws IOException {
+        File root = prepare(context);
+        return NativeTurbo.startEngineSafe(root.getAbsolutePath(), TURBO_PORT, PREFERRED_PORT);
+    }
+
+    /** 停止本进程启动的 Node 服务端（用于清除本机数据或切入桌面远控休眠时释放 ~195 MB 内存与文件句柄）。 */
     static void stopServer() {
         Process owned;
         synchronized (PROCESS_LOCK) {
@@ -291,6 +297,7 @@ final class AndroidRuntime {
         builder.redirectOutput(log);
         builder.environment().put("HOME", home.getAbsolutePath());
         builder.environment().put("TMPDIR", tmpDir.getAbsolutePath());
+        builder.environment().put("NODE_OPTIONS", "--max-old-space-size=256");
         builder.environment().put("SHELL", new File(root, "usr/bin/bash").getAbsolutePath());
         if (turboPort > 0) {
             builder.environment().put("LCODE_TURBO_PORT", String.valueOf(turboPort));

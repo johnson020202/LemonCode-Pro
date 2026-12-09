@@ -36,7 +36,8 @@ function isTurboDesktopRuntime(): boolean {
     }
 }
 function postAndroidCommand(command: string): boolean {
-    if (window.location.hostname !== "127.0.0.1") {
+    const allowedOnMirror = command.startsWith("theme ") || command.startsWith("notify ");
+    if (!allowedOnMirror && window.location.hostname !== "127.0.0.1") {
         return false;
     }
     if (typeof window.lemonAndroid?.postMessage !== "function") {

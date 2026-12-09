@@ -209,6 +209,15 @@ export class ChannelClient implements IChannelClient, IDisposable {
         this.protocolListener?.dispose();
         this.protocolListener = null;
     }
+    resumeProtocolSeamless(nextProtocol: IMessagePassingProtocol): void {
+        if (this.isDisposed) {
+            return;
+        }
+        this.protocolListener?.dispose();
+        this.protocolListener = null;
+        this.protocol = nextProtocol;
+        this.protocolListener = this.protocol.onMessage((msg) => this.onBuffer(msg));
+    }
     replaceProtocol(nextProtocol: IMessagePassingProtocol, alreadyInitialized = false): void {
         if (this.isDisposed) {
             return;

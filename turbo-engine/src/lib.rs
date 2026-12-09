@@ -1,5 +1,7 @@
 pub mod bench;
+pub mod cua;
 pub mod gateway;
+pub mod llm_router;
 pub mod pty;
 pub mod search;
 pub mod sync;
@@ -22,9 +24,11 @@ pub fn start_background_engine(bind_host: String, gateway_port: u16, upstream_po
             .expect("tokio runtime");
         rt.block_on(async move {
             if let Ok(st) = gateway::TurboState::new(gateway_port, upstream_port) {
-                st.sync
-                    .clone()
-                    .spawn_udp_beacon("LemonCode Desktop".to_string());
+                if bind_host != "127.0.0.1" {
+                    st.sync
+                        .clone()
+                        .spawn_udp_beacon("LemonCode Desktop".to_string());
+                }
                 let _ = st.serve(&bind_host).await;
             }
         });

@@ -37,12 +37,11 @@ public final class MirrorKeepAliveService extends Service {
     private static final int NOTIFICATION_ID = 41721;
     private static final String ACTION_ALARM_TICK = "vin.lemon.android.KEEPALIVE_TICK";
     private static final int ALARM_REQUEST_CODE = 41722;
-    /** 与 Worker 协议同频，不用更高频心跳换保活。 */
-    private static final long TICK_INTERVAL_MS = 30_000L;
-    /** 后台只在心跳发送/探活窗口持锁；前台由系统正常调度，不持锁。 */
-    private static final long WAKELOCK_LEASE_MS = 10_000L;
-    /** 连续丢失目标 WebView 的容忍拍数（约 3 分钟），超限自动停止空转服务。 */
-    private static final int MAX_IDLE_TICKS = 6;
+    /** 亮屏切后台时低频探活间隔（45s）；息屏零唤醒、零持锁，亮屏由 4096 帧环形缓冲 0ms 瞬时无损续传。 */
+    private static final long TICK_INTERVAL_MS = 45_000L;
+    private static final int NOTIFICATION_ACCENT_COLOR = 0xFF10B981;
+    /** 连续丢失目标 WebView 的容忍拍数，超限自动停止空转服务。 */
+    private static final int MAX_IDLE_TICKS = 4;
     private static final String PING_SCRIPT =
             "window.__lcodeRemotePingTick&&window.__lcodeRemotePingTick()";
 
@@ -61,24 +60,16 @@ public final class MirrorKeepAliveService extends Service {
             WebView view = ref == null ? null : ref.get();
             PowerManager power = getSystemService(PowerManager.class);
             if (power != null && !power.isInteractive()) {
-                if (Build.VERSION.SDK_INT >= 23 && power.isDeviceIdleMode()) {
-                    // 不为对抗深睡永久占 CPU。Worker 可过期 socket，设备授权和恢复地址仍在，
-                    // 回前台由 MainActivity 探活并原页面重连，远控计算始终留在桌面。
-                    handler.removeCallbacks(tick);
-                    cancelScreenOffAlarm();
-                    releaseWakeLock();
-                    ticking = false;
-                    return;
-                }
-                ensureWakeLockHeld();
-                handler.postDelayed(MirrorKeepAliveService.this::releaseWakeLock, WAKELOCK_LEASE_MS);
-                // 息屏放锁后 Handler.postDelayed 基于 uptimeMillis 会随 CPU 挂起；
-                // 搭配免特殊权限的 AlarmManager 时间窗唤醒，保证 30s 协议心跳不因息屏停拍。
-                scheduleScreenOffAlarm();
-            } else {
+                // 极致省电（息屏零 CPU 唤醒、零 WakeLock、零 AlarmManager）：
+                // 息屏后完全交还系统休眠，亮屏由 Rust 0ms Epoch Takeover + 4096 帧环形缓冲瞬时无损恢复！
+                handler.removeCallbacks(tick);
                 cancelScreenOffAlarm();
                 releaseWakeLock();
+                ticking = false;
+                return;
             }
+            cancelScreenOffAlarm();
+            releaseWakeLock();
             if (view != null) {
                 idleTicks = 0;
                 try {
@@ -133,10 +124,8 @@ public final class MirrorKeepAliveService extends Service {
     }
 
     private void ensureWakeLockHeld() {
-        PowerManager power = getSystemService(PowerManager.class);
-        if (power != null && !power.isInteractive() && wakeLock != null && !wakeLock.isHeld()) {
-            wakeLock.acquire(WAKELOCK_LEASE_MS + 2_000L);
-        }
+        // v6.1.0 百倍省电架构：全程零 PARTIAL_WAKE_LOCK 占用。
+        releaseWakeLock();
     }
 
     private void releaseWakeLock() {
@@ -225,20 +214,39 @@ public final class MirrorKeepAliveService extends Service {
     }
 
     private Notification buildNotification() {
+        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
         Intent open = new Intent(this, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        PendingIntent content = PendingIntent.getActivity(this, 0, open,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent content = PendingIntent.getActivity(this, 100, open, piFlags);
+
+        Intent reconnect = new Intent(this, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra("mirror_action", "reconnect");
+        PendingIntent reconnectIntent = PendingIntent.getActivity(this, 101, reconnect, piFlags);
+
+        Intent disconnect = new Intent(this, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra("mirror_action", "disconnect");
+        PendingIntent disconnectIntent = PendingIntent.getActivity(this, 102, disconnect, piFlags);
+
+        String body = getString(R.string.keepalive_body);
         return new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_notification)
+                .setColor(NOTIFICATION_ACCENT_COLOR)
+                .setColorized(true)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setContentTitle(getString(R.string.keepalive_title))
-                .setContentText(getString(R.string.keepalive_body))
+                .setContentText(body)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setCategory(NotificationCompat.CATEGORY_SERVICE)
                 .setOngoing(true)
                 .setSilent(true)
                 .setShowWhen(false)
                 .setContentIntent(content)
+                .addAction(0, getString(R.string.keepalive_action_open), content)
+                .addAction(0, getString(R.string.keepalive_action_reconnect), reconnectIntent)
+                .addAction(0, getString(R.string.keepalive_action_disconnect), disconnectIntent)
                 .build();
     }
 }

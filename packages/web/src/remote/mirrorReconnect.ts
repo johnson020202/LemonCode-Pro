@@ -11,9 +11,9 @@ export function shouldFallbackToPairingCapability(params: { key: PairingFailureK
     return (params.key === "auth" && params.hasCapability && params.storedRoomId !== params.routeRoomId);
 }
 export const DATA_SOCKET_RETRY_KEYS: ReadonlySet<PairingFailureKey> = new Set([ "busy", "network", "heartbeat", ]);
-export const DATA_SOCKET_RETRY_DELAY_MS = 3000;
-const DATA_SOCKET_RETRY_BACKOFF_MS = [400, 800, 1500, DATA_SOCKET_RETRY_DELAY_MS] as const;
-export const DATA_SOCKET_RETRY_DEADLINE_MS = 90000;
+export const DATA_SOCKET_RETRY_DELAY_MS = 2500;
+const DATA_SOCKET_RETRY_BACKOFF_MS = [40, 120, 350, 1000, DATA_SOCKET_RETRY_DELAY_MS] as const;
+export const DATA_SOCKET_RETRY_DEADLINE_MS = 180000;
 export function createRetryDelay(): { wait: () => Promise<void>; wake: () => void; cancel: () => void; } {
     let timeout: ReturnType<typeof setTimeout> | undefined;
     let finish: (() => void) | undefined;

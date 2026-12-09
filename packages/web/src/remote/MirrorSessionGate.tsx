@@ -47,9 +47,18 @@ export function MirrorSessionGate({ route, renderWorkspace, }: { route: PairingD
             const deadline = Date.now() + DATA_SOCKET_RETRY_DEADLINE_MS;
             for (;;) {
                 try {
-                    const services = await connectBridgedDataSocket(buildDataSocketUrl(roomId, credential), (key) => handleDisconnect(generation, key, credential, roomId));
+                    const currentCandidate = stateRef.current.kind !== "pairing" && stateRef.current.roomId === roomId
+                        ? stateRef.current.services
+                        : undefined;
+                    const services = await connectBridgedDataSocket(
+                        buildDataSocketUrl(roomId, credential, currentCandidate !== undefined),
+                        (key) => handleDisconnect(generation, key, credential, roomId),
+                        currentCandidate,
+                    );
                     if (!mountedRef.current || generationRef.current !== generation) {
-                        services.dispose?.(new Error("Superseded mirror connection"));
+                        if (services !== currentCandidate) {
+                            services.dispose?.(new Error("Superseded mirror connection"));
+                        }
                         return;
                     }
                     const previous = stateRef.current;
@@ -59,6 +68,17 @@ export function MirrorSessionGate({ route, renderWorkspace, }: { route: PairingD
                     }
                     credentialRef.current = credential;
                     roomIdRef.current = roomId;
+                    if (previous.kind !== "pairing" && previous.services === services) {
+                        setState({
+                            kind: "connected",
+                            services: previous.services,
+                            generation,
+                            credential,
+                            roomId,
+                        });
+                        window.dispatchEvent(new Event("online"));
+                        return;
+                    }
                     if (previous.kind !== "pairing" &&
                         previous.roomId === roomId &&
                         typeof previous.services.adoptConnectionFrom === "function") {

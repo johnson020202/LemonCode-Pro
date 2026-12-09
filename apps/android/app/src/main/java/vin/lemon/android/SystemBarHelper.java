@@ -7,8 +7,10 @@ import android.graphics.Insets;
 import android.os.Build;
 import android.view.View;
 import android.view.ViewOutlineProvider;
+import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
 
 /**
  * 原生系统栏（状态栏与导航栏）、边距 Insets 以及机身圆角适配助手。
@@ -17,9 +19,9 @@ import android.view.WindowInsetsController;
  * 从 {@link MainActivity} 中抽离，降低主 Activity 复杂度。
  */
 final class SystemBarHelper {
-    /** iOS 浅色分组背景（#F2F2F7），与 Web 侧浅色主题基底一致。 */
-    static final int UI_BACKGROUND_LIGHT = 0xFFF2F2F7;
-    /** iOS 深色背景（纯黑），与 .theme-zai-dark 的 --color-background 一致。 */
+    /** 浅色主题背景（#F8F8F8），与 Web 侧 .theme-zai-light 的 --color-background 严格一致。 */
+    static final int UI_BACKGROUND_LIGHT = 0xFFF8F8F8;
+    /** 深色主题背景（OLED 纯黑 #000000），消除顶部状态栏灰色带，与 .theme-zai-dark 一致。 */
     static final int UI_BACKGROUND_DARK = 0xFF000000;
 
     private final Activity activity;
@@ -29,11 +31,24 @@ final class SystemBarHelper {
         this.activity = activity;
     }
 
+    boolean isLightTheme() {
+        return Boolean.TRUE.equals(appThemeIsLight);
+    }
+
     /** 配置全屏 Edge-to-Edge 边距监听与系统对比度防护。 */
     void configureInsets(View root) {
         if (root == null) return;
+        Window window = activity.getWindow();
+        window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS
+                | WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        if (Build.VERSION.SDK_INT >= 29) {
+            root.setForceDarkAllowed(false);
+            window.getDecorView().setForceDarkAllowed(false);
+        }
+        root.setBackgroundColor(isLightTheme() ? UI_BACKGROUND_LIGHT : UI_BACKGROUND_DARK);
         if (Build.VERSION.SDK_INT >= 30) {
-            activity.getWindow().setDecorFitsSystemWindows(false);
+            window.setDecorFitsSystemWindows(false);
             root.setOnApplyWindowInsetsListener((view, insets) -> {
                 Insets safe = insets.getInsets(
                         WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
@@ -46,10 +61,10 @@ final class SystemBarHelper {
         }
 
         // 关掉系统给透明系统栏自动加的对比度蒙层。开着时系统会在状态栏/导航栏
-        // 与内容之间画一条半透明带子，皮肤上就是“割裂”。
+        // 与内容之间画一条半透明灰色带子，皮肤上就是“割裂”。
         if (Build.VERSION.SDK_INT >= 29) {
-            activity.getWindow().setStatusBarContrastEnforced(false);
-            activity.getWindow().setNavigationBarContrastEnforced(false);
+            window.setStatusBarContrastEnforced(false);
+            window.setNavigationBarContrastEnforced(false);
         }
 
         // 只裁根视图：Web 容器位于状态栏安全区之下，再裁一次会切掉内容而非屏幕角。
@@ -73,31 +88,40 @@ final class SystemBarHelper {
         applySystemBarAppearance();
     }
 
-    /** 系统栏图标明暗：优先页面主题；未收到上报时按应用默认（深色）。 */
+    /** 系统栏图标明暗：优先页面主题；未收到上报时按应用默认（纯黑深色）。 */
+    @SuppressWarnings("deprecation")
     void applySystemBarAppearance() {
         Boolean configured = appThemeIsLight;
-        // 未收到页面上报时按应用默认深色处理，不再退回系统 uiMode。
-        // 应用默认主题是 zai-dark，页面挂载后会用 theme 命令上报真实主题。
         boolean light = configured != null ? configured : false;
         int background = light ? UI_BACKGROUND_LIGHT : UI_BACKGROUND_DARK;
+        Window window = activity.getWindow();
+        window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS
+                | WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        if (Build.VERSION.SDK_INT >= 28) {
+            window.setNavigationBarDividerColor(Color.TRANSPARENT);
+        }
+        // 同时写入 WindowInsetsController 与旧版 systemUiVisibility，确保小米 MIUI/HyperOS
+        // 状态栏不会回退到半透明灰底或反色图标。
         if (Build.VERSION.SDK_INT >= 30) {
-            WindowInsetsController controller = activity.getWindow().getInsetsController();
+            WindowInsetsController controller = window.getInsetsController();
             if (controller != null) {
                 int appearance = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
                         | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                // 浅色界面要深色图标（LIGHT_*），深色界面要浅色图标。
                 controller.setSystemBarsAppearance(light ? appearance : 0, appearance);
             }
-            activity.getWindow().setStatusBarColor(background);
-            activity.getWindow().setNavigationBarColor(background);
-        } else if (Build.VERSION.SDK_INT >= 27) {
-            activity.getWindow().getDecorView().setSystemUiVisibility(light
-                    ? View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0);
-            activity.getWindow().setStatusBarColor(background);
-            activity.getWindow().setNavigationBarColor(background);
+        }
+        if (Build.VERSION.SDK_INT >= 27) {
+            View decor = window.getDecorView();
+            int flags = decor.getSystemUiVisibility();
+            int lightFlags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                    | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            decor.setSystemUiVisibility(light ? (flags | lightFlags) : (flags & ~lightFlags));
+            window.setStatusBarColor(background);
+            window.setNavigationBarColor(background);
         } else {
-            // Android 8.0 无深色导航图标；浅色背景会让系统按钮不可见。
-            activity.getWindow().setNavigationBarColor(Color.BLACK);
+            window.setStatusBarColor(background);
+            window.setNavigationBarColor(Color.BLACK);
         }
     }
 

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::net::UdpSocket;
@@ -182,6 +182,7 @@ pub struct ActiveRoom {
 pub struct ReplayableBridgeSession {
     pub session_key: String,
     pub device_id: String,
+    pub alive: AtomicBool,
     pub epoch: AtomicU32,
     pub tx_seq: AtomicU64,
     pub rx_seq: AtomicU64,

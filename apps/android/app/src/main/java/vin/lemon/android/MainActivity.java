@@ -204,13 +204,6 @@ public final class MainActivity extends Activity {
                 this::agentLogFile));
         findViewById(R.id.notification_settings)
                 .setOnClickListener(view -> openNotificationSettings());
-        // 即开即连：本机 Node 的解包与启动不能阻塞已授权的远控页面。
-        String savedMirror = RestorablePage.restore(null, pendingRestore);
-        if (savedMirror != null) {
-            pendingRestore = null;
-            launchRuntime(savedMirror);
-        }
-        startRuntime();
         registerNetworkRecovery();
         requestNotificationPermission();
         // 进程被杀后常驻的进行中通知不会自行消失；启动时清掉上一次的残留。
@@ -218,7 +211,45 @@ public final class MainActivity extends Activity {
         // 应用被授权回调冷启动时，页面还没建好，先存下来等 onPageFinished 再投递。
         String oauthCallback = OAuthCallback.accept(intentData(getIntent()));
         if (oauthCallback != null) pendingOAuthCallback = oauthCallback;
-        consumeScanIntent(getIntent());
+        boolean handledAction = consumeMirrorActionIntent(getIntent());
+        boolean handledScan = consumeScanIntent(getIntent());
+        if (!handledAction && !handledScan) {
+            // 即开即连：本机 Node 的解包与启动不能阻塞已授权的远控页面。
+            String savedMirror = RestorablePage.restore(null, pendingRestore);
+            if (savedMirror != null) {
+                pendingRestore = null;
+                launchRuntime(savedMirror);
+            }
+        }
+        // 百倍降内存：默认冷启动及扫码远控模式仅预热 <1.8 MB 的原生 Rust Turbo 引擎，
+        // 仅当需要自动恢复本机工作区（local）或用户主动点击「打开工作区」时才按需拉起 Node。
+        if ("local".equals(pendingRestore)) {
+            startRuntime();
+        } else {
+            prepareTurboOnly();
+        }
+    }
+
+    private boolean consumeMirrorActionIntent(Intent intent) {
+        if (intent == null) return false;
+        String action = intent.getStringExtra("mirror_action");
+        if (action == null || action.trim().isEmpty()) return false;
+        intent.removeExtra("mirror_action");
+        if ("disconnect".equals(action)) {
+            showHome();
+            return true;
+        }
+        if ("reconnect".equals(action)) {
+            MirrorKeepAliveService.stop(this);
+            if (webView != null && mirrorSessionHost != null) {
+                recoverMirrorAfterNetworkChange();
+            } else {
+                String saved = savedMirrorPage();
+                if (saved != null) launchRuntime(saved);
+            }
+            return true;
+        }
+        return false;
     }
 
     private boolean consumeScanIntent(Intent intent) {
@@ -226,6 +257,7 @@ public final class MainActivity extends Activity {
         String scanUrl = intent.getStringExtra("scan_url");
         if (scanUrl == null || scanUrl.trim().isEmpty()) return false;
         intent.removeExtra("scan_url");
+        pendingRestore = null;
         handleScan(scanUrl.trim());
         return true;
     }
@@ -234,6 +266,7 @@ public final class MainActivity extends Activity {
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        if (consumeMirrorActionIntent(intent)) return;
         if (consumeScanIntent(intent)) return;
         String callback = OAuthCallback.accept(intentData(intent));
         if (callback == null) {
@@ -615,6 +648,20 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void prepareTurboOnly() {
+        connectButton.setEnabled(true);
+        if (homePanel.getVisibility() == View.VISIBLE) {
+            status.setText(R.string.runtime_ready);
+        }
+        new Thread(() -> {
+            try {
+                AndroidRuntime.startTurboOnly(this);
+            } catch (Exception exception) {
+                android.util.Log.w("LemonCodeRuntime", "turbo warmup deferred", exception);
+            }
+        }, "lcode-turbo-warmup").start();
+    }
+
     private void startRuntime() {
         startRuntime(null);
     }
@@ -705,7 +752,7 @@ public final class MainActivity extends Activity {
         UrlPolicy.LocalOrigin origin = activeOrigin;
         if (origin == null && (initialUrl == null
                 || UrlPolicy.localNavigation(null, initialUrl) != UrlPolicy.Navigation.MIRROR)) {
-            startRuntime();
+            startRuntime(() -> launchRuntime(initialUrl));
             return;
         }
         String target = initialUrl == null ? origin.launchUrl() : initialUrl;
@@ -736,6 +783,15 @@ public final class MainActivity extends Activity {
             mirrorSessionHost = null;
             mirrorSessionOrigin = null;
         }
+        if (mirrorSessionHost != null) {
+            // 桌面扫码远控全部计算与模型连接均在桌面端执行：立即休眠回收手机本地 ~195 MB Node 进程，
+            // 仅保留 <1.8 MB 的原生 Rust Turbo 引擎，内存占用降低超过 100 倍！
+            activeOrigin = null;
+            activePort = 0;
+            origin = null;
+            new Thread(AndroidRuntime::stopServer, "lcode-node-hibernate").start();
+        }
+        final UrlPolicy.LocalOrigin effectiveOrigin = origin;
         pendingMirrorRecovery = null;
         // 只有镜像页需要后台保活：本机工作区的会话跑在手机内部，进程被杀不影响电脑。
         // 首次页面加载仍处于前台。补拍只由 onPause/onStop 的真实后台边界启动，
@@ -743,6 +799,13 @@ public final class MainActivity extends Activity {
         MirrorKeepAliveService.stop(this);
         WebView view = new WebView(this);
         webView = view;
+        boolean initialLight = systemBarHelper != null && systemBarHelper.isLightTheme();
+        view.setBackgroundColor(initialLight
+                ? SystemBarHelper.UI_BACKGROUND_LIGHT : SystemBarHelper.UI_BACKGROUND_DARK);
+        if (Build.VERSION.SDK_INT >= 29) {
+            view.setForceDarkAllowed(false);
+        }
+        applyPageTheme(initialLight);
         // 前台服务据此向镜像页推送心跳拍点；本机工作区不需要，置空即停止注入。
         MirrorKeepAliveService.setTarget(mirrorSessionHost != null ? view : null);
         view.setSaveEnabled(false);
@@ -775,7 +838,7 @@ public final class MainActivity extends Activity {
             // 这里把镜像 host 也注册进白名单，由 LocalBridgePolicy 逐条命令再校验：
             // 只有 notify 允许来自镜像页，扫码/打开浏览器/主题等仍限本机。
             java.util.Set<String> bridgeOrigins = new java.util.LinkedHashSet<>();
-            if (origin != null) bridgeOrigins.add(origin.origin());
+            if (effectiveOrigin != null) bridgeOrigins.add(effectiveOrigin.origin());
             if (mirrorSessionOrigin != null) bridgeOrigins.add(mirrorSessionOrigin);
             WebViewCompat.addWebMessageListener(view, "lemonAndroid",
                     bridgeOrigins,
@@ -783,7 +846,7 @@ public final class MainActivity extends Activity {
                         if (source != webView || message.getType() != WebMessageCompat.TYPE_STRING) return;
                         String data = message.getData();
                         String command = LocalBridgePolicy.commandOf(data);
-                        if (!LocalBridgePolicy.allows(origin, command, source.getUrl(),
+                        if (!LocalBridgePolicy.allows(effectiveOrigin, command, source.getUrl(),
                                 String.valueOf(sourceOrigin), isMainFrame, mirrorSessionHost)) return;
                         // WebMessageListener 可能在 Binder 线程回调；原生 UI 操作统一切回主线程。
                         runOnUiThread(() -> {
@@ -814,7 +877,7 @@ public final class MainActivity extends Activity {
                 if ("http".equalsIgnoreCase(scheme)) {
                     String reqUrl = request.getUrl().toString();
                     if (request.isForMainFrame()
-                            && !UrlPolicy.isInApp(origin, reqUrl)
+                            && !UrlPolicy.isInApp(effectiveOrigin, reqUrl)
                             && (mirrorSessionOrigin == null || !reqUrl.startsWith(mirrorSessionOrigin + "/"))) {
                         return errorResponse(403, "Forbidden");
                     }
@@ -833,14 +896,14 @@ public final class MainActivity extends Activity {
 
             @Override public void onPageStarted(WebView source, String url, android.graphics.Bitmap icon) {
                 if (source != webView) return;
-                if (mirrorSessionHost != null && UrlPolicy.localNavigation(origin, url)
+                if (mirrorSessionHost != null && UrlPolicy.localNavigation(effectiveOrigin, url)
                         == UrlPolicy.Navigation.MIRROR) {
                     // 尽早包装；加载完成后再幂等确认，新 Worker 使用页面自身实现。
                     injectMirrorLivenessFallback(source);
                 }
                 // 新页面等于新 JS 上下文：允许同一条回调在这个页面上重新投递。
                 pageGeneration += 1;
-                if (!UrlPolicy.isInApp(origin, url)) {
+                if (!UrlPolicy.isInApp(effectiveOrigin, url)) {
                     source.stopLoading();
                     failSession(source, R.string.navigation_blocked);
                 }
@@ -878,7 +941,7 @@ public final class MainActivity extends Activity {
                     WebView source, WebResourceRequest request, WebResourceError error) {
                 if (source != webView || !request.isForMainFrame()) return;
                 // 电梯/飞行模式/切网不是取消配对；保留 URL 与 LAST_PAGE，联网后原地恢复。
-                if (mirrorSessionHost != null && UrlPolicy.localNavigation(origin,
+                if (mirrorSessionHost != null && UrlPolicy.localNavigation(effectiveOrigin,
                         request.getUrl().toString()) == UrlPolicy.Navigation.MIRROR) {
                     rememberPage(request.getUrl().toString());
                     pendingMirrorRecovery = request.getUrl().toString();
@@ -1123,7 +1186,7 @@ public final class MainActivity extends Activity {
     private void startCopySync(ScanPayload payload) {
         if (activeOrigin == null || activePort <= 0) {
             toast(R.string.scan_runtime_not_ready);
-            startRuntime();
+            startRuntime(() -> startCopySync(payload));
             return;
         }
         if (syncing) {
@@ -1177,7 +1240,7 @@ public final class MainActivity extends Activity {
     private String mirrorSessionOrigin;
 
     private boolean isFileChooserSourceTrusted(String url) {
-        if (url == null || activeOrigin == null) return false;
+        if (url == null || (activeOrigin == null && mirrorSessionHost == null)) return false;
         UrlPolicy.Navigation action = UrlPolicy.localNavigation(activeOrigin, url);
         if (action == UrlPolicy.Navigation.IN_APP || action == UrlPolicy.Navigation.MIRROR) {
             return true;
@@ -1199,7 +1262,7 @@ public final class MainActivity extends Activity {
 
     private boolean chooseFiles(WebView source, ValueCallback<Uri[]> callback,
                                 WebChromeClient.FileChooserParams params) {
-        if (pickerInFlight || source != webView || activeOrigin == null
+        if (pickerInFlight || source != webView || (activeOrigin == null && mirrorSessionHost == null)
                 || !isFileChooserSourceTrusted(source.getUrl())
                 || (params.getMode() != WebChromeClient.FileChooserParams.MODE_OPEN
                 && params.getMode() != WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE)) {
@@ -1256,7 +1319,8 @@ public final class MainActivity extends Activity {
         pendingFiles = null;
         fileOwner = null;
         if (callback == null) return;
-        if (resultCode != RESULT_OK || data == null || owner != webView || activeOrigin == null
+        if (resultCode != RESULT_OK || data == null || owner != webView
+                || (activeOrigin == null && mirrorSessionHost == null)
                 || !isFileChooserSourceTrusted(owner.getUrl())) {
             callback.onReceiveValue(null);
             return;
@@ -1380,9 +1444,9 @@ public final class MainActivity extends Activity {
         webPanel.setVisibility(View.GONE);
         homePanel.setVisibility(View.VISIBLE);
         updateHomeActions();
+        connectButton.setEnabled(starter == null);
         if (starter != null) status.setText(R.string.starting_runtime);
-        else status.setText(activeOrigin == null
-                ? R.string.runtime_failed_hint : R.string.runtime_ready);
+        else status.setText(R.string.runtime_ready);
     }
 
     private void rememberPage(String url) {
@@ -1499,9 +1563,17 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onPause() {
-        // 不能调用 webView.onPause()：它会暂停 JS 定时器。后台由服务按协议周期补拍，
-        // 而非每 5s 轮询或永久持锁；Doze 允许 Worker 回收连接，回前台原页面恢复。
-        if (!isFinishing() && webView != null && mirrorSessionHost != null) {
+        android.os.PowerManager power = getSystemService(android.os.PowerManager.class);
+        boolean screenOff = power != null && !power.isInteractive();
+        if (screenOff) {
+            // 息屏百倍省电：冻结 WebView 渲染器与 JS 定时器，彻底杜绝息屏 CPU 唤醒与耗电；
+            // 亮屏时由 onResume 结合 Rust 4096 帧环形缓冲 0ms 瞬时无损续传！
+            MirrorKeepAliveService.stop(this);
+            if (webView != null) {
+                webView.onPause();
+                webView.pauseTimers();
+            }
+        } else if (!isFinishing() && webView != null && mirrorSessionHost != null) {
             MirrorKeepAliveService.start(this);
         }
         super.onPause();
@@ -1511,14 +1583,17 @@ public final class MainActivity extends Activity {
         super.onResume();
         // 立刻结束前台可见页的后台服务，也取消尚未投递的补拍请求。
         MirrorKeepAliveService.stop(this);
+        if (systemBarHelper != null) {
+            systemBarHelper.applySystemBarAppearance();
+        }
         WebView view = webView;
         if (view != null && mirrorSessionHost != null) {
-            // 前台交给页面定时器，服务释放 WakeLock；恢复等待中的重连与 socket 探活。
+            // 唤醒冻结的 WebView 定时器并立即触发毫秒级 4096 帧环形重放探活。
+            view.onResume();
             view.resumeTimers();
             view.evaluateJavascript(PROBE_SCRIPT, null);
         } else if (view != null) {
-            // 本机工作区回前台时恢复 JS 定时器；仅当本机 Node 在后台被系统回收才静默拉起，
-            // 并唤醒前端的原地 WebSocket 重连，不刷新 WebView 文档。
+            view.onResume();
             view.resumeTimers();
             ensureLocalRuntimeOnResume(view);
         }

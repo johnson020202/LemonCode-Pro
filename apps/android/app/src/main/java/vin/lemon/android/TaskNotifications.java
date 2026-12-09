@@ -103,6 +103,8 @@ final class TaskNotifications {
         NotificationCompat.Builder builder = new NotificationCompat.Builder(context,
                 payload.urgent ? CHANNEL_ACTIONS : CHANNEL_UPDATES)
                 .setSmallIcon(R.drawable.ic_notification)
+                .setColor(0xFF10B981)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setContentTitle(payload.title)
                 .setContentText(payload.body)
                 .setStyle(new NotificationCompat.BigTextStyle().bigText(payload.body))
@@ -142,6 +144,7 @@ final class TaskNotifications {
         String chip = progressChip(payload);
         Notification.Builder builder = new Notification.Builder(context, CHANNEL_PROGRESS)
                 .setSmallIcon(R.drawable.ic_notification)
+                .setColor(0xFF10B981)
                 .setContentTitle(payload.title)
                 .setContentText(payload.body)
                 .setStyle(new Notification.BigTextStyle().bigText(payload.body))

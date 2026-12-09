@@ -12,7 +12,7 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content"
     />
-    <meta name="theme-color" content="#161616" />
+    <meta name="theme-color" content="#000000" />
     <meta name="color-scheme" content="dark" />
     <!-- Chrome dev 下可能不发 favicon 网络请求；内嵌小尺寸 App 图标，避免标签页回退到默认图标。-->
     <link
@@ -44,7 +44,7 @@
         const STORAGE_KEY = "lcode-theme";
         const DEFAULT_THEME = "zai-dark";
         const BROWSER_THEME_COLORS = {
-          dark: "#161616",
+          dark: "#000000",
           light: "#f8f8f8",
         };
         // 主题 id → 明暗基底：与 useTheme.ts 的 THEME_OPTIONS 注册表手工同步
@@ -57,13 +57,22 @@
           "forest-dark": "dark",
         };
 
+        const notifyAndroidTheme = (theme) => {
+          try {
+            if (typeof window.lemonAndroid?.postMessage === "function") {
+              window.lemonAndroid.postMessage("theme " + (theme === "light" ? "light" : "dark"));
+            }
+          } catch {}
+        };
+
         const syncBrowserThemeSurface = (theme) => {
           document.documentElement.setAttribute("data-lcode-browser-theme-surface", theme);
           document.documentElement.style.colorScheme = theme;
           document
             .querySelector('meta[name="theme-color"]')
-            ?.setAttribute("content", BROWSER_THEME_COLORS[theme]);
+            ?.setAttribute("content", BROWSER_THEME_COLORS[theme] || "#000000");
           document.querySelector('meta[name="color-scheme"]')?.setAttribute("content", theme);
+          notifyAndroidTheme(theme);
         };
 
         // 按归一后的激活主题挂 class：深基底挂 dark + theme-<id>，浅基底只挂 theme-<id>，
@@ -100,6 +109,12 @@
         } catch {
           applyBootstrapTheme(DEFAULT_THEME);
         }
+        try {
+          new MutationObserver(() => {
+            const isDark = document.documentElement.classList.contains("dark");
+            notifyAndroidTheme(isDark ? "dark" : "light");
+          }).observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+        } catch {}
       })();
     </script>
     <style>
@@ -112,7 +127,7 @@
       }
 
       body {
-        background: var(--lcode-bootstrap-bg, var(--color-background, #0f172a));
+        background: var(--lcode-bootstrap-bg, var(--color-background, #000000));
         color: var(--lcode-bootstrap-fg, var(--color-foreground, #e2e8f0));
         font-family:
           Inter,
@@ -132,7 +147,7 @@
       html[data-lcode-browser-theme-surface] #root {
         /* 共享 UI 样式为 Electron vibrancy 强制透明根背景；浏览器入口必须用语义背景
            覆盖该桌面专属行为，否则浏览器工具栏、overscroll 和页面画布会回退为系统白色。 */
-        background: var(--color-background, var(--lcode-bootstrap-bg, #161616)) !important;
+        background: var(--color-background, var(--lcode-bootstrap-bg, #000000)) !important;
       }
 
       html[data-lcode-browser-theme-surface="light"],
@@ -148,7 +163,7 @@
         width: 100%;
         height: 100%;
         /* UI 全局样式会把 body/#root 置为透明，预渲染壳必须自己承接主题背景，否则深色主题会露出浏览器白底。*/
-        background: var(--lcode-bootstrap-bg, var(--color-background, #0f172a));
+        background: var(--lcode-bootstrap-bg, var(--color-background, #000000));
         color: var(--lcode-bootstrap-fg, var(--color-foreground, #e2e8f0));
       }
 

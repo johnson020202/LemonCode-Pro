@@ -1287,6 +1287,36 @@ export async function setupComputerUseRuntime({ globals }) {
       const result = await call("stop_computer_control", reason ? { reason } : {});
       assertOk("stop_computer_control", result);
     },
+    async smartFind(app, query, limit = 5) {
+      const elements = await app.elements();
+      const port = Number(process.env.LCODE_TURBO_PORT || 31230);
+      try {
+        const resp = await fetch(`http://127.0.0.1:${port}/turbo/cua/rank`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ elements, query, limit }),
+        });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (Array.isArray(data?.matches)) return data.matches;
+        }
+      } catch {}
+      const q = String(query || "").toLowerCase();
+      return elements
+        .filter((e) => `${e.title || ""} ${e.value || ""} ${e.kind || ""}`.toLowerCase().includes(q))
+        .slice(0, limit);
+    },
+    async smartPlan(app, intents) {
+      const elements = await app.elements();
+      const port = Number(process.env.LCODE_TURBO_PORT || 31230);
+      const resp = await fetch(`http://127.0.0.1:${port}/turbo/cua/plan`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ elements, intents }),
+      });
+      if (!resp.ok) throw new Error(`Turbo CUA planner HTTP ${resp.status}`);
+      return await resp.json();
+    },
   };
   // 未文档化成员：窗口绑定。Codex 把窗口概念按平台分裂（macOS 面没有窗口寻址，
   // Windows 的 window2 面整套以 Window 对象寻址），LCode 三平台统一命名做不了那种分裂，

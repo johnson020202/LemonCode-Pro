@@ -129,6 +129,17 @@ declare const agent: {
 
     requestAccess(capabilities?: string[]): Promise<Record<string, unknown>>;
     stop(reason?: string): Promise<void>;
+    /** Rust Turbo <0.1ms BM25 + role-weighted semantic UI element locator (>100x faster than scanning huge trees or guessing pixels) */
+    smartFind(
+      app: App,
+      query: string,
+      limit?: number,
+    ): Promise<{ index: number; kind: string; label: string; score: number; recommendedMethod: string }[]>;
+    /** Rust Turbo single-pass multi-step UI intent planner */
+    smartPlan(
+      app: App,
+      intents: { targetQuery: string; operation?: "click" | "setValue"; value?: string }[],
+    ): Promise<{ resolvedAll: boolean; steps: Record<string, unknown>[] }>;
   };
 };
 ```

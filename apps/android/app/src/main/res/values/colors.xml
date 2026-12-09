@@ -13,4 +13,5 @@
     <color name="button_secondary_fill">#1C1C1E</color>
     <color name="button_secondary_stroke">#33FFFFFF</color>
     <color name="destructive">#FF453A</color>
+    <color name="notification_accent">#10B981</color>
 </resources>
