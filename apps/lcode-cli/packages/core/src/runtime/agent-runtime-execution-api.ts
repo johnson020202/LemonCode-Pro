@@ -1,0 +1,76 @@
+import type { BackgroundBashOutputResult } from "@lcode/shared";
+import type { BackgroundTaskCancelResult, SessionEvent, MessageId, PermissionBrokerRequest, SessionId, SessionProjection, SessionGoal, SavedWorkflowScope, TargetChangedPayload, DynamicWorkflowRunProgressPayload, UserInputAutoResolutionUpdatedPayload, SkillLoadOutcome, ToolCallId, TraceContext, TurnInputIntentMetadata, ToolCall, TurnState, ToolSchedule, ContextBuilder, TurnId } from "./deps.js";
+import type { StartSavedWorkflowRunResult } from "./methods/dynamic-workflow-run-start.js";
+import type { AmendWorkflowRunSettingsInput, AmendWorkflowRunSettingsResult } from "./methods/dynamic-workflow-run-settings.js";
+import type { ModelConnectivityTestInput, ModelConnectivityTestOptions, WorkspaceGenerateTextInput, WorkspaceGenerateTextResult } from "./methods/workspace-generate-text.js";
+import type { RuntimeBackgroundStopOptions, RuntimeBackgroundStopResult } from "./methods/background.js";
+import type { ContinueActiveTargetLoopOptions, ConversationBeforeInputForkOptions, ConversationRewindResult, ExecuteToolsOptions, ExecuteToolsResult, ExecuteTurnOptions, PermissionDecisionResult, ResumeSessionOptions, ResumeSessionResult, SelectionSideChatCreateOptions, StableConversationForkOptions, StopActiveForegroundExecutionOptions, StopActiveForegroundExecutionResult, TurnResult, WorkspaceCheckpointSummary, WorkspaceFileRewindApplyResult, WorkspaceFileRewindPreview, WorkspaceForkResult } from "./types.js";
+export interface AgentRuntimeExecutionApi {
+    acquireCheckoutWriterLease(executionId: string, signal: AbortSignal): Promise<{ release(): Promise<void>; } | undefined>;
+    getContextBuilder(): ContextBuilder;
+    getSkillCatalog(traceContext: TraceContext): Promise<SkillLoadOutcome>;
+    resumeFromStore(options?: ResumeSessionOptions): Promise<ResumeSessionResult>;
+    recordTargetChanged(input: TargetChangedPayload & { traceContext: TraceContext; }): Promise<void>;
+    recordUserInputAutoResolutionUpdate(input: UserInputAutoResolutionUpdatedPayload & { traceContext?: TraceContext; }): Promise<void>;
+    recordDynamicWorkflowRunProgress(input: DynamicWorkflowRunProgressPayload & { traceContext?: TraceContext; }): Promise<void>;
+    trackResumedDynamicWorkflowRun(input: { runId: string; toolCallId?: string; name?: string; traceContext?: TraceContext; }): Promise<void>;
+    startSavedWorkflowRun(input: { name: string; scope?: SavedWorkflowScope; args?: Record<string, unknown>; traceContext?: TraceContext; }): Promise<StartSavedWorkflowRunResult>;
+    amendWorkflowRunSettings(input: AmendWorkflowRunSettingsInput): Promise<AmendWorkflowRunSettingsResult>;
+    recordGoalStateChangeReminder(input: { text: string; traceContext?: TraceContext; }): Promise<void>;
+    continueActiveTargetIfIdle(options?: {
+        abortSignal?: AbortSignal;
+        inputId?: string;
+        intent?: TurnInputIntentMetadata;
+        traceContext?: TraceContext;
+        verifyBeforeContinue?: boolean;
+    }): Promise<TurnResult | null>;
+    continueActiveTargetLoop(options: ContinueActiveTargetLoopOptions): Promise<TurnResult | null>;
+    stopActiveForegroundExecution(options?: StopActiveForegroundExecutionOptions): StopActiveForegroundExecutionResult;
+    activatePausedTargetAfterResume(traceContext: TraceContext): Promise<SessionGoal | null>;
+    executeTurn(input: string, attachments?: TurnState["attachments"], options?: ExecuteTurnOptions): Promise<TurnResult>;
+    scheduleTools(toolCalls: ToolCall[]): Promise<ToolSchedule>;
+    executeTools(toolCalls: ToolCall[], schedule: ToolSchedule, options?: ExecuteToolsOptions): Promise<ExecuteToolsResult>;
+    emitPermissionRequest(toolCallId: ToolCallId, toolName: string, riskLevel: string): Promise<void>;
+    resolvePermission(toolCallId: ToolCallId, decision: PermissionDecisionResult): Promise<void>;
+    getPendingPermissionRequests(): PermissionBrokerRequest[];
+    getProjection(): Promise<SessionProjection>;
+    readBackgroundBashOutput(workId: string, sessionId?: string): Promise<BackgroundBashOutputResult>;
+    cancelBackgroundTask(taskId: string, options?: { traceContext?: TraceContext; }): Promise<BackgroundTaskCancelResult>;
+    stopBackgroundTask(taskId: string, options: RuntimeBackgroundStopOptions): Promise<RuntimeBackgroundStopResult>;
+    cancelRunningRuntimeBackgroundTasks(input: { reason: "subagent_cancelled"; traceContext?: TraceContext; }): Promise<void>;
+    sealBackgroundTaskNotifications(input: { reason: "subagent_terminal" | "subagent_cancelled"; traceContext?: TraceContext; }): void;
+    getSessionId(): SessionId;
+    listWorkspaceCheckpoints(options?: { limit?: number; }): Promise<WorkspaceCheckpointSummary[]>;
+    forkWorkspaceFromCheckpoint(options?: {
+        abortSignal?: AbortSignal;
+        forkedSessionId?: SessionId;
+        targetCheckpointId?: string;
+        targetMessageId?: MessageId;
+        traceContext?: TraceContext;
+    }): Promise<WorkspaceForkResult>;
+    forkStableConversationAtMessage(options: StableConversationForkOptions): Promise<WorkspaceForkResult>;
+    createSelectionSideConversation(options: SelectionSideChatCreateOptions): Promise<WorkspaceForkResult>;
+    forkConversationBeforeMessage(options: ConversationBeforeInputForkOptions): Promise<WorkspaceForkResult>;
+    rewindConversationToMessage(options: { abortSignal?: AbortSignal; events: SessionEvent[]; targetMessageId: MessageId; traceContext: TraceContext; }): Promise<ConversationRewindResult>;
+    previewWorkspaceFileRewind(options?: {
+        abortSignal?: AbortSignal;
+        targetCheckpointId?: string;
+        targetMessageId?: MessageId;
+        targetMessageIds?: MessageId[];
+        targetTurnId?: TurnId;
+        traceContext?: TraceContext;
+    }): Promise<WorkspaceFileRewindPreview>;
+    applyWorkspaceFileRewind(options?: {
+        abortSignal?: AbortSignal;
+        targetCheckpointId?: string;
+        targetMessageId?: MessageId;
+        targetMessageIds?: MessageId[];
+        targetTurnId?: TurnId;
+        traceContext?: TraceContext;
+        commitAfterApply?: () => Promise<void>;
+    }): Promise<WorkspaceFileRewindApplyResult>;
+    generateWorkspaceText(input: WorkspaceGenerateTextInput, options?: { abortSignal?: AbortSignal; traceContext?: TraceContext; }): Promise<WorkspaceGenerateTextResult>;
+    testModelConnectivity(input: ModelConnectivityTestInput, options?: ModelConnectivityTestOptions): Promise<void>;
+    isProjectMemoryEnabled(): boolean;
+    drainMemoryExtractions(timeoutMs?: number | null): Promise<void>;
+}

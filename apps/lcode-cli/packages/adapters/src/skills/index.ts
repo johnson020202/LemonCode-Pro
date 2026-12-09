@@ -1,0 +1,250 @@
+import { realpathSync } from "node:fs";
+import { open, readFile, realpath, stat } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
+import type { SkillContent, SkillDiagnostic, SkillLoadOutcome, SkillMetadata, SkillOperationOptions, SkillPort, SkillRoot } from "@lcode/contracts";
+import { resolveDefaultSkillRoots, type SkillRootResolutionOptions } from "./roots.js";
+import { scanSkillFilesUnderRoot } from "./scan.js";
+import { extractFrontmatter, parseFlatYaml, parseScalar, stripFrontmatter } from "./frontmatter.js";
+const MAX_DESCRIPTION_LENGTH = 1024;
+const SAFE_FRONTMATTER_KEYS = new Set([ "name", "description", "when_to_use", "license", "metadata", ]);
+const DEFAULT_MAX_SKILL_BYTES = 100_000;
+const MAX_PLUGIN_MANIFEST_SEARCH_DEPTH = 5;
+const PLUGIN_MANIFEST_RELATIVE_PATHS = [ ".lcode-plugin/plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json", ".cursor-plugin/plugin.json", ] as const;
+export interface NodeSkillAdapterOptions extends SkillRootResolutionOptions { disabledPaths?: Iterable<string>; }
+export class NodeSkillAdapter implements SkillPort {
+  private readonly disabledPaths: ReadonlySet<string>;
+  private readonly pluginNameBySkillRoot = new Map<string, Promise<string | undefined>>();
+  constructor(private readonly options: NodeSkillAdapterOptions = {}) {
+    this.disabledPaths = new Set(
+      Array.from(options.disabledPaths ?? []).flatMap((path) => {
+        const resolvedPath = resolve(path);
+        const canonicalPath = safeRealpathSync(resolvedPath);
+        return canonicalPath && canonicalPath !== resolvedPath
+          ? [resolvedPath, canonicalPath]
+          : [resolvedPath];
+      }),
+    );
+  }
+  async discoverSkills(
+    request: { workingDirectory: string; roots?: SkillRoot[] },
+    options?: SkillOperationOptions,
+  ): Promise<SkillLoadOutcome> {
+    throwIfAborted(options);
+    const workingDirectory = resolve(request.workingDirectory);
+    const roots = request.roots ?? (await resolveDefaultSkillRoots(workingDirectory, this.options));
+    const diagnostics: SkillDiagnostic[] = [];
+    const selected = new Map<string, SkillMetadata>();
+    let totalDiscovered = 0;
+    for (const root of roots.toSorted((a, b) => a.priority - b.priority)) {
+      throwIfAborted(options);
+      const skillPaths = await this.skillFilesUnderRoot(root, diagnostics);
+      for (const path of skillPaths) {
+        throwIfAborted(options);
+        const parsed = await this.parseSkill(path, root, diagnostics);
+        if (!parsed) continue;
+        if (await this.isDisabledSkillPath(parsed.path)) continue;
+        totalDiscovered++;
+        if (selected.has(parsed.path)) {
+          continue;
+        }
+        selected.set(parsed.path, parsed);
+      }
+    }
+    return { skills: Array.from(selected.values()).toSorted((a, b) => a.name.localeCompare(b.name)), diagnostics, totalDiscovered, };
+  }
+  async loadSkill(
+    request: { name: string; workingDirectory: string; roots?: SkillRoot[]; maxBytes?: number },
+    options?: SkillOperationOptions,
+  ): Promise<SkillContent> {
+    throwIfAborted(options);
+    const outcome = await this.discoverSkills(
+      { workingDirectory: request.workingDirectory, roots: request.roots, },
+      options,
+    );
+    const metadata = outcome.skills.find((skill) => matchesSkillRequest(skill, request.name));
+    if (!metadata) {
+      throw new Error(`Skill not found: ${request.name}`);
+    }
+    const maxBytes = request.maxBytes ?? DEFAULT_MAX_SKILL_BYTES;
+    const info = await stat(metadata.path);
+    const truncated = info.size > maxBytes;
+    const buffer = truncated
+      ? await readFirstBytes(metadata.path, maxBytes)
+      : await readFile(metadata.path);
+    const rawContent = buffer.toString("utf8");
+    const content = stripFrontmatter(rawContent).trim();
+    return { metadata, content, baseDirectory: metadata.directory, bytesRead: buffer.byteLength, sizeBytes: info.size, truncated, };
+  }
+  private async skillFilesUnderRoot(
+    skillRoot: SkillRoot,
+    diagnostics: SkillDiagnostic[],
+  ): Promise<string[]> {
+    try {
+      return await scanSkillFilesUnderRoot(skillRoot.path, { followSymbolicLinks: skillRoot.source !== "plugin", });
+    } catch (error) {
+      if (isNotFoundError(error)) {
+        return [];
+      }
+      diagnostics.push({
+        code: "skill_scan_failed",
+        severity: "warning",
+        message:
+          error instanceof Error ? error.message : `Failed to scan skill root: ${skillRoot.path}`,
+        path: skillRoot.path,
+      });
+      return [];
+    }
+  }
+  private async parseSkill(
+    path: string,
+    root: SkillRoot,
+    diagnostics: SkillDiagnostic[],
+  ): Promise<SkillMetadata | null> {
+    let rawContent: string;
+    try {
+      rawContent = await readFile(path, "utf8");
+    } catch (error) {
+      if (isNotFoundError(error)) return null;
+      diagnostics.push({
+        code: "skill_read_failed",
+        severity: "warning",
+        message: error instanceof Error ? error.message : `Failed to read skill: ${path}`,
+        path,
+      });
+      return null;
+    }
+    const frontmatter = extractFrontmatter(rawContent);
+    const parsed = frontmatter
+      ? parseFlatYaml(frontmatter, path, diagnostics)
+      : { values: {}, keys: [] };
+    const name =
+      parseScalar(parsed.values.name) ?? (frontmatter ? undefined : basename(dirname(path)));
+    if (!name) {
+      diagnostics.push({ code: "skill_missing_name", severity: "error", message: `Skill frontmatter must include a name: ${path}`, path, });
+      return null;
+    }
+    const rawDescription = parseScalar(parsed.values.description);
+    if (!rawDescription && frontmatter) {
+      diagnostics.push({
+        code: "skill_missing_description",
+        severity: "error",
+        message: `Skill frontmatter must include a description: ${path}`,
+        path,
+        skillName: name,
+      });
+      return null;
+    }
+    const description = rawDescription ?? "";
+    if (description.length > MAX_DESCRIPTION_LENGTH) {
+      diagnostics.push({
+        code: "skill_description_too_long",
+        severity: "error",
+        message: `Skill description is too long: ${name}`,
+        path,
+        skillName: name,
+      });
+      return null;
+    }
+    const pluginAlias = await this.resolvePluginSkillAlias(name, root);
+    return {
+      name,
+      description,
+      whenToUse: parseScalar(parsed.values.when_to_use),
+      ...pluginAlias,
+      path,
+      directory: dirname(path),
+      rootPath: root.path,
+      scope: root.scope,
+      source: root.source,
+      safeToAutoLoad: parsed.keys.every((key) => SAFE_FRONTMATTER_KEYS.has(key)),
+      frontmatterKeys: parsed.keys,
+      policy: { allowImplicitInvocation: true, },
+    };
+  }
+  private async isDisabledSkillPath(path: string): Promise<boolean> {
+    const resolvedPath = resolve(path);
+    if (this.disabledPaths.has(resolvedPath)) {
+      return true;
+    }
+    const canonicalPath = await realpath(resolvedPath).catch(() => resolvedPath);
+    return this.disabledPaths.has(canonicalPath);
+  }
+  private async resolvePluginSkillAlias(
+    skillName: string,
+    root: SkillRoot,
+  ): Promise<Pick<SkillMetadata, "pluginId" | "pluginName" | "qualifiedName"> | undefined> {
+    if (root.source !== "plugin") return undefined;
+    const pluginName = await this.resolvePluginName(root.path);
+    if (!pluginName) return undefined;
+    return { ...(root.pluginId ? { pluginId: root.pluginId } : {}), pluginName, qualifiedName: `${pluginName}:${skillName}`, };
+  }
+  private async resolvePluginName(skillRootPath: string): Promise<string | undefined> {
+    const resolvedRoot = resolve(skillRootPath);
+    let cached = this.pluginNameBySkillRoot.get(resolvedRoot);
+    if (!cached) {
+      cached = readPluginNameForSkillRoot(resolvedRoot);
+      this.pluginNameBySkillRoot.set(resolvedRoot, cached);
+    }
+    return cached;
+  }
+}
+export function createNodeSkillAdapter(options: NodeSkillAdapterOptions = {}): NodeSkillAdapter {
+  return new NodeSkillAdapter(options);
+}
+function matchesSkillRequest(skill: SkillMetadata, requestName: string): boolean {
+  return skill.name === requestName || skill.qualifiedName === requestName;
+}
+async function readPluginNameForSkillRoot(skillRootPath: string): Promise<string | undefined> {
+  let current = resolve(skillRootPath);
+  for (let depth = 0; depth <= MAX_PLUGIN_MANIFEST_SEARCH_DEPTH; depth++) {
+    for (const relativePath of PLUGIN_MANIFEST_RELATIVE_PATHS) {
+      const pluginName = await readPluginNameFromManifest(join(current, relativePath));
+      if (pluginName) return pluginName;
+    }
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return undefined;
+}
+async function readPluginNameFromManifest(manifestPath: string): Promise<string | undefined> {
+  try {
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as { name?: unknown };
+    return typeof manifest.name === "string" && manifest.name.trim().length > 0
+      ? manifest.name.trim()
+      : undefined;
+  } catch (error) {
+    if (isNotFoundError(error)) return undefined;
+    return undefined;
+  }
+}
+function safeRealpathSync(path: string): string | undefined {
+  try {
+    return realpathSync(path);
+  } catch {
+    return undefined;
+  }
+}
+async function readFirstBytes(path: string, maxBytes: number): Promise<Buffer> {
+  const handle = await open(path, "r");
+  try {
+    const buffer = Buffer.alloc(Math.max(0, maxBytes));
+    const { bytesRead } = await handle.read(buffer, 0, buffer.byteLength, 0);
+    return buffer.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
+  }
+}
+function isNotFoundError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code?: unknown }).code === "ENOENT"
+  );
+}
+function throwIfAborted(options: SkillOperationOptions | undefined): void {
+  if (options?.signal?.aborted) {
+    throw new Error("Skill operation cancelled");
+  }
+}

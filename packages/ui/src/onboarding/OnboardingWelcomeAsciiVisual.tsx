@@ -1,0 +1,19 @@
+import { cn } from "@/components/lib/utils.js";
+import { useLCodeIntl } from "@/i18n/IntlProvider.js";
+import { ThemeHeroVisual, useResolvedThemeHeroPalette } from "@/openWorkspacePageThemeHero.js";
+export function OnboardingWelcomeAsciiVisual() {
+    const { intl } = useLCodeIntl();
+    const palette = useResolvedThemeHeroPalette();
+    return (<ThemeHeroVisual className="h-full min-h-0 rounded-xl" contentClassName="flex h-full items-center justify-center px-4 py-6">
+      <div className="space-y-4 text-center">
+        <div className="space-y-2">
+          <p className={cn("text-ui-xl wrap-anywhere font-semibold leading-[1.08] tracking-tight", palette.heading)}>
+            {intl.formatMessage({ id: "projectSelector.heroTitle" })}
+          </p>
+          <p className={cn("mx-auto text-ui-base wrap-anywhere leading-6", palette.description)}>
+            {intl.formatMessage({ id: "projectSelector.heroDescription" })}
+          </p>
+        </div>
+      </div>
+    </ThemeHeroVisual>);
+}

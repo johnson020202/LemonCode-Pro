@@ -1,0 +1,32 @@
+import { createCuaHelperInstaller, defaultCuaHelperVerifierDependencies, type CuaHelperInstaller, type CuaHelperInstallerOptions } from "@lcode/lcode-cua/broker/server";
+type CuaHelperInstallerFactory = (options: CuaHelperInstallerOptions) => CuaHelperInstaller;
+export function normalizeCuaHelperArch(rawArch: string): string {
+    switch (rawArch.trim().toLowerCase()) {
+        case "amd64":
+        case "x86_64":
+        case "x64":
+            return "x64";
+        case "aarch64":
+        case "arm64":
+            return "arm64";
+        default:
+            return rawArch.trim();
+    }
+}
+export function normalizeCuaHelperArchs(archs: readonly string[]): string[] {
+    return [...new Set(archs.map(normalizeCuaHelperArch).filter(Boolean))];
+}
+export function canonicalizeCuaHelperInstallerOptions(options: CuaHelperInstallerOptions): CuaHelperInstallerOptions {
+    const readExecutableArchs = options.dependencies?.readExecutableArchs ??
+        defaultCuaHelperVerifierDependencies.readExecutableArchs;
+    return {
+        ...options,
+        dependencies: {
+            ...options.dependencies,
+            readExecutableArchs: async (executablePath) => normalizeCuaHelperArchs(await readExecutableArchs(executablePath)),
+        },
+    };
+}
+export function createCanonicalCuaHelperInstaller(options: CuaHelperInstallerOptions, createInstaller: CuaHelperInstallerFactory = createCuaHelperInstaller): CuaHelperInstaller {
+    return createInstaller(canonicalizeCuaHelperInstallerOptions(options));
+}

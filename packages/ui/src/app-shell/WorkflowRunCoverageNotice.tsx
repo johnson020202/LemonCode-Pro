@@ -1,0 +1,9 @@
+import { InfoIcon } from "lucide-react";
+import { useLCodeIntl } from "@/i18n/IntlProvider.js";
+export function WorkflowRunCoverageNotice() {
+    const { intl } = useLCodeIntl();
+    return (<p className="flex items-center gap-1.5 px-3 pb-2 text-ui-xs text-foreground-subtle" data-testid="workflow-run-partial-status">
+      <InfoIcon aria-hidden className="size-3.5 shrink-0"/>
+      {intl.formatMessage({ id: "chat.toolCall.workflow.run.partialStatus" })}
+    </p>);
+}

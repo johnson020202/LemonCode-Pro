@@ -1,0 +1,19 @@
+import type { ModelSelection } from "@lcode/shared";
+export interface DraftModelSelectionContext { provider: string; model: string; }
+export interface DraftModelSelectionSource { modelSelection?: ModelSelection | null; provider?: string | null; model?: string | null; }
+export function updateDraftModelSelectionOption(source: DraftModelSelectionSource, modelContext: DraftModelSelectionContext, option: "reasoningLevel" | "speed", value: string): ModelSelection | null {
+    const normalizedValue = value.trim();
+    const legacyProviderId = source.provider?.trim();
+    const legacyModelId = source.model?.trim();
+    const selection = source.modelSelection ??
+        (legacyProviderId && legacyModelId
+            ? { providerId: legacyProviderId, modelId: legacyModelId }
+            : null);
+    if (!selection ||
+        !normalizedValue ||
+        selection.providerId !== modelContext.provider ||
+        selection.modelId !== modelContext.model) {
+        return null;
+    }
+    return { ...selection, options: { ...selection.options, [option]: normalizedValue, }, };
+}

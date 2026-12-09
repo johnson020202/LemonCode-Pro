@@ -1,0 +1,81 @@
+{
+  "desktopHealth": {
+    "engine": "lemoncode-turbo",
+    "gatewayPort": 31230,
+    "lanIps": [
+      "192.168.1.8",
+      "127.0.0.1"
+    ],
+    "ok": true,
+    "upstreamPort": 31231,
+    "version": "6.0.0"
+  },
+  "desktopReadyMs": 10,
+  "desktopPty": {
+    "cols": 100,
+    "id": "c151ff1d-4b17-4ca4-9685-fe452a4904a7",
+    "pid": 11386,
+    "rows": 30,
+    "shell": "/bin/zsh"
+  },
+  "coexistingPackages": [
+    "package:vin.lemon.android.audit548",
+    "package:vin.lemon.android",
+    "package:vin.lemon.android.turbo",
+    "package:vin.lemon.android.plus",
+    "package:vin.lemon.remote"
+  ],
+  "androidTurboHealth": {
+    "engine": "lemoncode-turbo",
+    "gatewayPort": 31237,
+    "lanIps": [
+      "192.168.1.48",
+      "10.153.146.132",
+      "127.0.0.1"
+    ],
+    "ok": true,
+    "upstreamPort": 31236,
+    "version": "6.0.0"
+  },
+  "androidServerInfo": {
+    "serverId": "localhost",
+    "version": "6.0.0",
+    "protocolVersion": 1,
+    "authRequired": false,
+    "workspaces": [
+      {
+        "path": "/data/user/0/vin.lemon.android.turbo/files/workspace",
+        "label": "workspace"
+      }
+    ],
+    "capabilities": {
+      "desktopContinuous": true,
+      "websocketRpc": true,
+      "processResourceTelemetry": true
+    }
+  },
+  "androidRealPty": {
+    "session": {
+      "cols": 80,
+      "id": "f197f3ae-d98e-4856-9242-7226ae9f9cfa",
+      "pid": 20509,
+      "rows": 24,
+      "shell": "/data/user/0/vin.lemon.android.turbo/files/runtime/usr/bin/bash"
+    },
+    "sampleOutput": "tty && uname -smr && node -v && git --version && printf 'PTY_%s\\n' OK_6\r\nbash-5.3$ \r< node -v && git --version && printf 'PTY_%s\\n' OK_6\r\n/dev/pts/2\r\nLinux 4.19.113-PixelExperience-g6b5f9dd7a aarch64\r\nv24.22.3\r\ngit version 2.56.1\r\nPTY_OK_6"
+  },
+  "liveQrBridge": {
+    "connected": true,
+    "deviceName": "Android 手机",
+    "deviceId": "dev-FVS70QAyX89rLaJh",
+    "intentToBridgedMs": 92
+  },
+  "androidSyncedWebView": {
+    "pid": "12076",
+    "url": "http://127.0.0.1:31230/p/wDOJ2BAI-65XdgfO8lHM-QajbvjW7551gY2ExZmwNp4",
+    "title": "LCode 远程配对",
+    "bodyPreview": "工作区导航\n新建任务\nCtrl+N\n搜索\nCtrl+K\n自动化\n插件市场\n分组\n项目\n项目\n尚未打开项目\n任务\n正在获取任务...\nLCode\n\n晚上好呀，今天辛苦啦\n\n选择项目\n\n\n\n\n向 LCode 提问，使用 @ 添加上下文，使用 / 选择命令或能力\n添加上下文\n发送\n详情与工具"
+  },
+  "androidCrashLines": 0,
+  "desktopPageErrors": []
+}

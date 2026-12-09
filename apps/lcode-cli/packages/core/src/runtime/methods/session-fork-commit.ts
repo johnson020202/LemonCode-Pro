@@ -1,0 +1,227 @@
+import { resolveExecutionState } from "@lcode/shared";
+import type { LCodeWorkspaceRef } from "@lcode/shared";
+import { buildExecutionStateEntry, readRuntimeExecutionState } from "../execution-state.js";
+import { type ForkCommitBundle, type WorkspaceId } from "@lcode/contracts";
+import { RewindStrategy, SESSION_ENTRY_TARGET_COMPLETION_VERIFICATION, SessionEventType, createSessionId, traceContextToLogContext } from "../deps.js";
+import type { MessageId, MessageWithParts, SessionId, SessionInfo, TraceContext } from "../deps.js";
+import { cloneMessageForFork, clonePartForFork } from "../helpers/index.js";
+import type { AgentRuntimeInternal } from "../internal.js";
+import type { StableConversationForkGoalBoundary, StableConversationForkTarget, WorkspaceForkResult } from "../types.js";
+import type { ModelSelection } from "@lcode/contracts";
+import { stableForkError, resolveForkModelSelection, buildModelSelectionEntry, buildForkedSessionInput, buildForkWorktreeBindingEntry } from "./session-fork-common.js";
+import { collectForkGoalSnapshots, collectVerifierEntryIds, createForkIdentityMap, remapGoalForFork, cloneVerifierEntryForAtomicFork } from "./session-fork-identities.js";
+import { buildAtomicForkNotice, buildSelectionSideChatBoundary, withoutSelectionSideChatGoalBoundary } from "./session-fork-notices.js";
+export async function commitAtomicConversationFork(runtime: AgentRuntimeInternal, options: {
+    commandFact?: ForkCommitBundle["commandFact"];
+    modelSelection?: ModelSelection;
+    forkedSessionId?: SessionId;
+    goalBoundary: StableConversationForkGoalBoundary;
+    initialInput?: ForkCommitBundle["initialInput"];
+    messages: readonly MessageWithParts[];
+    parentSession: SessionInfo;
+    revisionAtDecision?: number;
+    sourceCommandId: string;
+    targetMessageId: MessageId;
+    target?: StableConversationForkTarget;
+    traceContext: TraceContext;
+    kind?: "fork" | "selection_side_chat";
+    forkWorkspace?: { directory: string; path: string; workspaceID?: string; binding: LCodeWorkspaceRef; };
+    commandResultType?: "forkAssistant" | "forkSession";
+}): Promise<WorkspaceForkResult> {
+    const store = runtime.sessionStore;
+    if (!store?.commitForkBundle) {
+        throw stableForkError("Stable fork requires commitForkBundle");
+    }
+    const childSessionId = options.forkedSessionId ?? createSessionId();
+    const kind = options.kind ?? "fork";
+    const currentExecutionState = readRuntimeExecutionState(runtime);
+    const historicalInfo = [...options.messages]
+        .reverse()
+        .find((message) => message.info.role === "assistant")?.info;
+    const executionState = kind === "selection_side_chat" || historicalInfo?.role !== "assistant"
+        ? currentExecutionState
+        : resolveExecutionState(historicalInfo);
+    const sourceMessages = kind === "selection_side_chat"
+        ? options.messages.map(withoutSelectionSideChatGoalBoundary)
+        : options.messages;
+    const modelSelection = resolveForkModelSelection(runtime, sourceMessages, options.modelSelection);
+    const referencedEntryIds = kind === "selection_side_chat"
+        ? new Set<string>()
+        : collectVerifierEntryIds(sourceMessages, options.goalBoundary);
+    const allEntries = referencedEntryIds.size
+        ? await store.sessionEntries?.({ sessionID: runtime.sessionId, type: SESSION_ENTRY_TARGET_COMPLETION_VERIFICATION, })
+        : [];
+    if (referencedEntryIds.size && !allEntries) {
+        throw stableForkError("Stable fork verifier boundary cannot be loaded");
+    }
+    const entryById = new Map((allEntries ?? []).map((entry) => [entry.id, entry]));
+    const entries = [...referencedEntryIds].map((id) => {
+        const entry = entryById.get(id);
+        if (!entry) {
+            throw stableForkError("Stable fork verifier boundary references missing entries", { verificationEntryId: id, });
+        }
+        return entry;
+    });
+    const goalSnapshots = kind === "selection_side_chat"
+        ? []
+        : collectForkGoalSnapshots(sourceMessages, options.goalBoundary);
+    const identities = createForkIdentityMap({ childSessionId, entries, goalSnapshots, messages: sourceMessages, parentSessionId: runtime.sessionId, });
+    const copiedMessages = sourceMessages.map((message) => {
+        const nextMessageId = identities.messageIds.get(message.info.id)!;
+        const cloned = {
+            info: cloneMessageForFork(message.info, {
+                forkedSessionId: childSessionId,
+                messageIdMap: identities.messageIds,
+                nextMessageId,
+                turnIdMap: identities.turnIds,
+                productTurnIdMap: identities.productTurnIds,
+                targetIdMap: identities.targetIds,
+                verificationEntryIdMap: identities.verifierEntryIds,
+                strictLocalReferences: true,
+            }),
+            parts: message.parts.map((part) => clonePartForFork(part, {
+                forkedSessionId: childSessionId,
+                nextMessageId,
+                nextPartId: identities.partIds.get(part.id),
+                partIdMap: identities.partIds,
+                messageIdMap: identities.messageIds,
+                turnIdMap: identities.turnIds,
+                targetIdMap: identities.targetIds,
+                verificationIdMap: identities.verificationIds,
+                toolCallIdMap: identities.toolCallIds,
+                strictLocalReferences: true,
+            })),
+        };
+        if (kind !== "selection_side_chat")
+            return cloned;
+        return {
+            ...cloned,
+            info: {
+                ...cloned.info,
+                visibility: "model-only" as const,
+                semantics: {
+                    origin: cloned.info.semantics?.origin ?? "migration",
+                    kind: cloned.info.semantics?.kind ?? "system_reminder",
+                    ...(cloned.info.semantics?.source ? { source: cloned.info.semantics.source } : {}),
+                    uiVisibility: "hidden" as const,
+                    providerVisibility: "visible" as const,
+                    transcriptVisibility: "hidden" as const,
+                },
+            },
+        };
+    });
+    const clonedEntries = entries.map((entry) => cloneVerifierEntryForAtomicFork(entry, identities));
+    const modelSelectionEntry = buildModelSelectionEntry(childSessionId, modelSelection);
+    const worktreeBindingEntry = options.forkWorkspace
+        ? {
+            id: `${childSessionId}:worktree-binding`,
+            sessionID: childSessionId,
+            type: "runtime/worktree_binding",
+            touchSession: false,
+            time: { created: Date.now(), updated: Date.now() },
+            data: options.forkWorkspace.binding,
+        }
+        : buildForkWorktreeBindingEntry(runtime, childSessionId);
+    if (kind === "selection_side_chat") {
+        copiedMessages.push(buildSelectionSideChatBoundary(runtime, childSessionId, modelSelection));
+    }
+    else {
+        copiedMessages.push(...buildAtomicForkNotice(runtime, {
+            identities,
+            modelSelection,
+            executionState,
+            sourceCommandId: options.sourceCommandId,
+            targetMessageId: options.targetMessageId,
+        }));
+    }
+    const commandFact: ForkCommitBundle["commandFact"] = options.commandFact ?? {
+        parentSessionId: String(runtime.sessionId),
+        sourceCommandId: options.sourceCommandId,
+        ack: {
+            commandId: options.sourceCommandId,
+            status: "accepted" as const,
+            revisionAtDecision: options.revisionAtDecision ?? 0,
+            result: kind === "selection_side_chat"
+                ? { type: "createSelectionSideSession", sessionId: String(childSessionId) }
+                : options.commandResultType === "forkSession"
+                    ? {
+                        type: "forkSession",
+                        sessionId: String(childSessionId),
+                        workspacePath: options.forkWorkspace?.path ??
+                            options.parentSession.path ??
+                            options.parentSession.directory,
+                        workspaceIdentity: options.forkWorkspace
+                            ? options.forkWorkspace.workspaceID
+                            : options.parentSession.workspaceID,
+                    }
+                    : { type: "forkAssistant", sessionId: String(childSessionId) },
+        },
+        metadata: {
+            forkOrigin: { parentSessionId: String(runtime.sessionId), targetMessageId: String(options.targetMessageId), },
+            ...(options.target ? { forkTarget: options.target } : {}),
+        },
+    };
+    const goal = kind !== "selection_side_chat" && options.goalBoundary.kind === "snapshot"
+        ? { source: remapGoalForFork(options.goalBoundary.target, identities), status: options.goalBoundary.target.status, }
+        : undefined;
+    const committedChild = await store.commitForkBundle({
+        child: {
+            ...buildForkedSessionInput(runtime, options.parentSession, childSessionId, kind),
+            ...(options.forkWorkspace
+                ? {
+                    directory: options.forkWorkspace.directory,
+                    path: options.forkWorkspace.path,
+                    workspaceID: options.forkWorkspace.workspaceID as WorkspaceId | undefined,
+                }
+                : {}),
+        },
+        messages: copiedMessages,
+        copySources: {
+            messages: Object.fromEntries([...identities.messageIds].map(([source, target]) => [target, source])),
+            parts: Object.fromEntries([...identities.partIds].map(([source, target]) => [target, source])),
+        },
+        entries: [
+            ...(worktreeBindingEntry ? [worktreeBindingEntry] : []),
+            ...clonedEntries.map((item) => item.entry),
+            modelSelectionEntry,
+            buildExecutionStateEntry(childSessionId, executionState),
+        ],
+        ...(goal ? { goal } : {}),
+        ...(options.initialInput ? { initialInput: options.initialInput } : {}),
+        commandFact,
+    });
+    const forkedSessionId = committedChild.id;
+    if (kind !== "selection_side_chat") {
+        const forkedEvent = runtime.createEvent(SessionEventType.SessionForked, {
+            originalSessionId: runtime.sessionId,
+            forkedSessionId,
+            forkPoint: options.messages.length,
+            targetMessageId: options.targetMessageId,
+            restoredFileCount: 0,
+            strategy: RewindStrategy.ForkRequired,
+        }, options.traceContext);
+        try {
+            await runtime.appendEvent(forkedEvent, options.traceContext);
+        }
+        catch (error) {
+            runtime.logger?.warn("Parent fork event append failed after durable fork commit", {
+                ...traceContextToLogContext(options.traceContext),
+                error: error instanceof Error ? error.message : String(error),
+                event: "session.fork.parent_event.failed_after_commit",
+                forkedSessionId,
+                module: "core.runtime",
+                parentSessionId: runtime.sessionId,
+            });
+        }
+    }
+    return {
+        copiedMessageCount: options.messages.length,
+        forkedSessionId,
+        parentSessionId: runtime.sessionId,
+        targetMessageId: options.targetMessageId,
+        restoredFiles: [],
+        response: kind === "selection_side_chat"
+            ? `Created selection side chat ${forkedSessionId}.`
+            : `Forked session ${forkedSessionId} from message ${options.targetMessageId}: copied ${options.messages.length} messages.`,
+    };
+}

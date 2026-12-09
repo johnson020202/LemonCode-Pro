@@ -1,0 +1,31 @@
+{
+  "chaosStability": {
+    "avgReconnectMs": 0.14885629499999997,
+    "deliveryRatePercent": 100.0,
+    "forcedDisconnects": 200,
+    "framesDelivered": 600,
+    "framesDropped": 0,
+    "framesSent": 600,
+    "legacyStaleSocketRecoveryMs": 45000.0,
+    "recoverySpeedupX": 302304.98481773987
+  },
+  "indexBuildMs": 1195.142791,
+  "indexedFiles": 6323,
+  "qrPairingSync": {
+    "happyEyeballsConnectMs": 1.506958,
+    "legacyRelayConnectMs": 2400.0,
+    "speedupX": 1592.6124019382094,
+    "transport": "usb_loopback"
+  },
+  "startup": {
+    "legacyElectronMs": 2850.0,
+    "speedupX": 551.4927845393158,
+    "turboMs": 5.167792
+  },
+  "workspaceSearch": {
+    "sampleHits": 179,
+    "speedupX": 4353.790425826287,
+    "trigramSimdAvgMs": 0.040656250000000005,
+    "unindexedWalkMs": 177.008792
+  }
+}

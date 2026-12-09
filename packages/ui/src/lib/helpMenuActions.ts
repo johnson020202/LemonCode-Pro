@@ -1,0 +1,29 @@
+import type { IPlatformService } from "@lcode/shared";
+import type { IntlInstance } from "@/i18n/IntlProvider.js";
+import type { FeedbackSubmitDraft } from "@/feedback/feedbackStore.js";
+import { runExportLogsAction } from "@/lib/exportLogsAction.js";
+import { LCODE_PRODUCT_DOCS_URL } from "@/lib/productDocs.js";
+interface HelpMenuActionHandlers { openIssueReport: () => Promise<void>; openProductDocs: () => void; exportLogs: () => void; }
+export function createHelpMenuActionHandlers({ platform, intl, openSubmit, }: {
+    platform: Pick<IPlatformService, "captureWindowScreenshot" | "exportLogs" | "openExternal">;
+    intl: IntlInstance;
+    openSubmit: (draft?: FeedbackSubmitDraft) => void;
+}): HelpMenuActionHandlers {
+    return {
+        openIssueReport: async () => {
+            openSubmit({
+                type: "bug",
+                module: "\u5176\u5B83",
+                severity: "P2-\u4E2D",
+                includeLogs: false,
+                screenshots: [],
+            });
+        },
+        openProductDocs: () => {
+            platform.openExternal(LCODE_PRODUCT_DOCS_URL);
+        },
+        exportLogs: () => {
+            void runExportLogsAction(platform, intl);
+        },
+    };
+}

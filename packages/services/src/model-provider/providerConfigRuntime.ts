@@ -1,0 +1,64 @@
+import { join } from "node:path";
+import { NodeProviderConfigRuntime, PERSONAL_PROVIDER_CONFIG_FILE_NAME, type PersonalProviderConfigRecoveryEvent, type NodeProviderConfigRuntimeOptions } from "@lcode/provider-node";
+import type { ModelProviderConfig } from "./legacyModelProviderSerialized.js";
+import { getAppConfigDir } from "../paths.js";
+import { importLegacyPersonalProviderConfig } from "./legacyPersonalProviderConfigImporter.js";
+export interface ProviderConfigRuntimeOptions {
+    readonly lcodeBuiltinFilePath: string;
+    readonly lcodeBuiltinActiveFilePath?: string;
+    readonly lcodeBuiltinRemote?: NodeProviderConfigRuntimeOptions["lcodeBuiltinRemote"];
+    readonly lcodeBuiltinEnvironment?: NodeProviderConfigRuntimeOptions["lcodeBuiltinEnvironment"];
+    readonly onLCodeBuiltinRefreshError?: (error: unknown) => void;
+    readonly onPersonalConfigRecovery?: (event: PersonalProviderConfigRecoveryEvent) => void;
+    readonly onPersonalConfigPollingError?: (error: unknown) => void;
+    readonly personalFilePath?: string;
+    readonly personalPollingIntervalMs?: number | false;
+    readonly readLegacyProviders?: () => Promise<readonly ModelProviderConfig[]>;
+    readonly watch?: boolean;
+}
+export class ProviderConfigRuntime {
+    readonly configService: NodeProviderConfigRuntime["configService"];
+    readonly #runtime: NodeProviderConfigRuntime;
+    constructor(options: ProviderConfigRuntimeOptions) {
+        const runtimeOptions: NodeProviderConfigRuntimeOptions = {
+            lcodeBuiltinFilePath: options.lcodeBuiltinFilePath,
+            lcodeBuiltinActiveFilePath: options.lcodeBuiltinActiveFilePath,
+            lcodeBuiltinRemote: options.lcodeBuiltinRemote,
+            lcodeBuiltinEnvironment: options.lcodeBuiltinEnvironment,
+            onLCodeBuiltinRefreshError: options.onLCodeBuiltinRefreshError,
+            onPersonalConfigRecovery: options.onPersonalConfigRecovery,
+            onPersonalConfigPollingError: options.onPersonalConfigPollingError,
+            personalFilePath: options.personalFilePath ?? join(getAppConfigDir(), PERSONAL_PROVIDER_CONFIG_FILE_NAME),
+            personalPollingIntervalMs: options.personalPollingIntervalMs,
+            watch: options.watch,
+            ...(options.readLegacyProviders
+                ? {
+                    importLegacy: async () => importLegacyPersonalProviderConfig({ legacyProviders: await options.readLegacyProviders!(), }),
+                }
+                : {}),
+        };
+        this.#runtime = new NodeProviderConfigRuntime(runtimeOptions);
+        this.configService = this.#runtime.configService;
+    }
+    start(): Promise<void> {
+        return this.#runtime.start();
+    }
+    get personalRepository(): NodeProviderConfigRuntime["personalRepository"] {
+        return this.#runtime.personalRepository;
+    }
+    resolveLCodeBuiltinActiveFilePath(): Promise<string> {
+        return this.#runtime.resolveLCodeBuiltinActiveFilePath();
+    }
+    refreshLCodeBuiltin(options?: { readonly force?: boolean; }) {
+        return this.#runtime.refreshLCodeBuiltin(options);
+    }
+    onDidCheckLCodeBuiltin(listener: () => Promise<void>): () => void {
+        return this.#runtime.onDidCheckLCodeBuiltin(listener);
+    }
+    dispose(): void {
+        this.#runtime.dispose();
+    }
+}
+export function createProviderConfigRuntime(options: ProviderConfigRuntimeOptions): ProviderConfigRuntime {
+    return new ProviderConfigRuntime(options);
+}

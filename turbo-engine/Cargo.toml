@@ -1,0 +1,65 @@
+[package]
+name = "lemoncode-turbo"
+version = "6.0.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "LemonCode Pro Native Rust Turbo Engine: Trigram+SIMD Search, Cross-Platform POSIX/ConPTY Terminal (incl. Android), and LemonSync v2 Zero-Drop QR Sync Gateway"
+
+[lib]
+name = "lcode_turbo"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "lemoncode-turbo"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+
+[dependencies]
+tokio = { version = "1.43", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "process", "fs", "signal"] }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+axum = { version = "0.8", features = ["ws", "json", "macros"] }
+tower-http = { version = "0.6", features = ["cors"] }
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+bytes = "1.9"
+
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+base64 = "0.22"
+uuid = { version = "1.12", features = ["v4", "fast-rng"] }
+chrono = { version = "0.4", features = ["serde"] }
+url = "2.5"
+
+ignore = "0.4"
+regex = "1.11"
+memchr = "2.7"
+globset = "0.4"
+
+sha2 = "0.10"
+hmac = "0.12"
+hex = "0.4"
+chacha20poly1305 = "0.10"
+rand = "0.8"
+qrcode = "0.14"
+
+dashmap = "6.1"
+parking_lot = "0.12"
+once_cell = "1.20"
+anyhow = "1.0"
+dirs = "6.0"
+if-addrs = "0.13"
+libc = "0.2"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+portable-pty = "0.8"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+log = "0.4"
+android_logger = "0.14"

@@ -1,0 +1,222 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { findOfficialMcpReservedHeaders, LCODE_PLUGIN_ID_ENV_KEY } from "@lcode/shared";
+import type { McpOAuthConfig, McpServerConfig, McpServerRuntimeSource, PluginDiagnostic, PluginOptionValues } from "@lcode/contracts";
+import { LCODE_OFFICIAL_PLUGIN_MARKETPLACE } from "@lcode/contracts";
+import type { LoadedPlugin } from "./types.js";
+import { isNotFoundError, isRecord, resolveInside } from "./helpers.js";
+import { buildOfficialProvenance, parseLCodeOfficialAuth } from "./mcp-official-auth.js";
+import { createVariableContext, PluginVariableError, requireString, resolveStringRecord, resolveTemplate, type VariableContext } from "./mcp-variables.js";
+const SUPPORTED_MCP_TYPES = new Set(["stdio", "http", "sse"]);
+export function loadPluginMcpServerDefinitions(input: { diagnostics: PluginDiagnostic[]; loaded: LoadedPlugin; }): Record<string, unknown> {
+    const fromFile = loadMcpServersFromFile(join(input.loaded.rootPath, ".mcp.json"), input);
+    const fromManifest = loadMcpServersFromSpec(input.loaded.manifest.mcpServers, input);
+    return { ...fromFile, ...fromManifest };
+}
+export function resolvePluginMcpServers(input: {
+    dataPath: string;
+    definitions?: Record<string, unknown>;
+    diagnostics: PluginDiagnostic[];
+    env: Record<string, string | undefined>;
+    loaded: LoadedPlugin;
+    options: PluginOptionValues;
+    workingDirectory: string;
+}): Record<string, McpServerConfig> {
+    const merged = input.definitions ?? loadPluginMcpServerDefinitions(input);
+    const context = createVariableContext(input);
+    const result: Record<string, McpServerConfig> = {};
+    for (const [name, server] of Object.entries(merged)) {
+        try {
+            result[toNamespacedServerName(input.loaded, name)] = resolveMcpServerConfig(server, context, { mcpKey: name, pluginId: input.loaded.id, });
+        }
+        catch (error) {
+            input.diagnostics.push({
+                code: error instanceof PluginVariableError
+                    ? "plugin_variable_missing"
+                    : "plugin_mcp_server_disabled",
+                message: error instanceof Error ? error.message : `Invalid MCP server: ${name}`,
+                path: input.loaded.manifestPath,
+                pluginId: input.loaded.id,
+                severity: "error",
+            });
+        }
+    }
+    return result;
+}
+function toNamespacedServerName(loaded: LoadedPlugin, serverName: string): string {
+    return `plugin:${loaded.manifest.name}:${serverName}`;
+}
+function loadMcpServersFromSpec(spec: unknown, input: { diagnostics: PluginDiagnostic[]; loaded: LoadedPlugin; }): Record<string, unknown> {
+    if (spec === undefined)
+        return {};
+    if (typeof spec === "string") {
+        const path = resolveInside(input.loaded.rootPath, spec);
+        if (!path) {
+            input.diagnostics.push({
+                code: "plugin_component_path_invalid",
+                message: `Plugin mcpServers path escapes plugin root: ${spec}`,
+                path: input.loaded.manifestPath,
+                pluginId: input.loaded.id,
+                severity: "error",
+            });
+            return {};
+        }
+        return loadMcpServersFromFile(path, input);
+    }
+    if (Array.isArray(spec)) {
+        return Object.assign({}, ...spec.map((item) => loadMcpServersFromSpec(item, input)));
+    }
+    return normalizeMcpServersShape(spec, input);
+}
+function loadMcpServersFromFile(path: string, input: { diagnostics: PluginDiagnostic[]; loaded: LoadedPlugin; }): Record<string, unknown> {
+    try {
+        return normalizeMcpServersShape(JSON.parse(readFileSync(path, "utf8")), input);
+    }
+    catch (error) {
+        if (isNotFoundError(error))
+            return {};
+        input.diagnostics.push({
+            code: "plugin_mcp_read_failed",
+            message: error instanceof Error ? error.message : `Failed to read MCP config: ${path}`,
+            path,
+            pluginId: input.loaded.id,
+            severity: "error",
+        });
+        return {};
+    }
+}
+function normalizeMcpServersShape(value: unknown, input: { diagnostics: PluginDiagnostic[]; loaded: LoadedPlugin; }): Record<string, unknown> {
+    if (!isRecord(value)) {
+        input.diagnostics.push({
+            code: "plugin_mcp_invalid",
+            message: "Plugin MCP config must be an object",
+            path: input.loaded.manifestPath,
+            pluginId: input.loaded.id,
+            severity: "error",
+        });
+        return {};
+    }
+    const servers = isRecord(value.mcpServers) ? value.mcpServers : value;
+    return Object.fromEntries(Object.entries(servers).filter(([, config]) => isRecord(config)));
+}
+function resolveMcpServerConfig(server: unknown, context: VariableContext, identity: { mcpKey: string; pluginId: string; }): McpServerConfig {
+    if (!isRecord(server))
+        throw new Error("MCP server config must be an object");
+    const type = typeof server.type === "string" ? server.type : inferMcpType(server);
+    if (!SUPPORTED_MCP_TYPES.has(type))
+        throw new Error(`Unsupported MCP transport: ${type}`);
+    const source: McpServerRuntimeSource = { kind: context.loaded.marketplace === LCODE_OFFICIAL_PLUGIN_MARKETPLACE ? "builtin" : "plugin", };
+    const officialAuth = parseLCodeOfficialAuth(server.auth, identity.mcpKey);
+    if (officialAuth && type !== "http" && type !== "stdio") {
+        throw new Error(`MCP server ${identity.mcpKey}: ${officialAuth.type} auth requires type "http" or "stdio", got "${type}"`);
+    }
+    if (type === "stdio") {
+        const command = requireString(server.command, "stdio MCP server requires command");
+        if (officialAuth && server.oauth !== undefined) {
+            throw new Error(`MCP server ${identity.mcpKey}: ${officialAuth.type} auth cannot be combined with oauth`);
+        }
+        const env = resolveStringRecord({
+            CLAUDE_PROJECT_DIR: context.workingDirectory,
+            LCODE_PLUGIN_DATA: context.dataPath,
+            LCODE_PLUGIN_ROOT: context.loaded.rootPath,
+            LCODE_PROJECT_DIR: context.workingDirectory,
+            CLAUDE_PLUGIN_DATA: context.dataPath,
+            CLAUDE_PLUGIN_ROOT: context.loaded.rootPath,
+            ...(isRecord(server.env) ? server.env : {}),
+        }, context, { allowSensitive: true });
+        env[LCODE_PLUGIN_ID_ENV_KEY] = context.loaded.id;
+        return {
+            type: "stdio",
+            command: resolveTemplate(command, context, { allowSensitive: false }),
+            args: Array.isArray(server.args)
+                ? server.args
+                    .filter((arg): arg is string => typeof arg === "string")
+                    .map((arg) => resolveTemplate(arg, context, { allowSensitive: false }))
+                : undefined,
+            cwd: typeof server.cwd === "string"
+                ? resolveTemplate(server.cwd, context, { allowSensitive: false })
+                : undefined,
+            enabled: typeof server.enabled === "boolean" ? server.enabled : undefined,
+            env,
+            source,
+            timeoutMs: typeof server.timeoutMs === "number" ? server.timeoutMs : undefined,
+            ...(officialAuth
+                ? { auth: officialAuth, official: buildOfficialProvenance(identity), }
+                : {}),
+        };
+    }
+    const url = requireString(server.url, `${type} MCP server requires url`);
+    const headers = isRecord(server.headers)
+        ? resolveStringRecord(server.headers, context, { allowSensitive: true })
+        : undefined;
+    const oauth = resolveMcpOAuthConfig(server.oauth, context);
+    if (officialAuth) {
+        if (oauth) {
+            throw new Error(`MCP server ${identity.mcpKey}: ${officialAuth.type} auth cannot be combined with oauth`);
+        }
+        const reserved = findOfficialMcpReservedHeaders(headers);
+        if (reserved.length > 0) {
+            throw new Error(`MCP server ${identity.mcpKey}: static headers must not contain reserved header(s): ${reserved.join(", ")}`);
+        }
+        return {
+            type: "http",
+            url: resolveTemplate(url, context, { allowSensitive: false }),
+            enabled: typeof server.enabled === "boolean" ? server.enabled : undefined,
+            headers,
+            auth: officialAuth,
+            source,
+            official: buildOfficialProvenance(identity),
+            timeoutMs: typeof server.timeoutMs === "number" ? server.timeoutMs : undefined,
+        };
+    }
+    return {
+        type,
+        url: resolveTemplate(url, context, { allowSensitive: false }),
+        enabled: typeof server.enabled === "boolean" ? server.enabled : undefined,
+        headers,
+        oauth,
+        source,
+        timeoutMs: typeof server.timeoutMs === "number" ? server.timeoutMs : undefined,
+    } as McpServerConfig;
+}
+function resolveMcpOAuthConfig(value: unknown, context: VariableContext): McpOAuthConfig | undefined {
+    if (!isRecord(value))
+        return undefined;
+    if (value.type === "client_credentials") {
+        return {
+            type: "client_credentials",
+            clientId: resolveTemplate(requireString(value.clientId, "MCP OAuth client_credentials requires clientId"), context, { allowSensitive: false }),
+            clientSecret: resolveTemplate(requireString(value.clientSecret, "MCP OAuth client_credentials requires clientSecret"), context, { allowSensitive: true }),
+            ...(typeof value.clientName === "string"
+                ? { clientName: resolveTemplate(value.clientName, context, { allowSensitive: false }), }
+                : {}),
+            ...(typeof value.scope === "string"
+                ? { scope: resolveTemplate(value.scope, context, { allowSensitive: false }), }
+                : {}),
+        };
+    }
+    if (value.type === "authorization_code") {
+        return {
+            type: "authorization_code",
+            ...(typeof value.clientId === "string"
+                ? { clientId: resolveTemplate(value.clientId, context, { allowSensitive: false }), }
+                : {}),
+            ...(typeof value.clientSecret === "string"
+                ? { clientSecret: resolveTemplate(value.clientSecret, context, { allowSensitive: true }), }
+                : {}),
+            ...(typeof value.clientName === "string"
+                ? { clientName: resolveTemplate(value.clientName, context, { allowSensitive: false }), }
+                : {}),
+            ...(typeof value.redirectPath === "string"
+                ? { redirectPath: resolveTemplate(value.redirectPath, context, { allowSensitive: false }), }
+                : {}),
+            ...(typeof value.scope === "string"
+                ? { scope: resolveTemplate(value.scope, context, { allowSensitive: false }), }
+                : {}),
+        };
+    }
+    throw new Error(`Unsupported MCP OAuth type: ${String(value.type)}`);
+}
+function inferMcpType(server: Record<string, unknown>): string {
+    return typeof server.command === "string" ? "stdio" : "http";
+}

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- 允许手机回环运行时（127.0.0.1）与同局域网/USB 直连桌面端（http://<lan-ip>:<port>/p/...）
+         毫秒级直连通信；任意非白名单外部 HTTP 仍由 UrlPolicy + WebViewClient 在应用层严格拦截。 -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

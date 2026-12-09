@@ -1,0 +1,238 @@
+import { formatMcpToolResult } from "./result-content.js";
+import { type JsonSchema, type McpPort, type McpToolDescriptor, type ModelToolSideEffectScope, type PermissionCapabilityGroup, type RiskLevel } from "@lcode/contracts";
+import { LCODE_CUA_OFFICIAL_MCP_NAMESPACE_NAME as LCODE_CUA_OFFICIAL_MCP_SERVER_NAME } from "@lcode/shared";
+import { OFFICIAL_CUA_FRAME_MODEL_CONTENT_PROTECTION } from "@lcode/lcode-cua/frame-contract";
+import type { ToolRegistry } from "../tool/registry.js";
+import type { ToolEntry } from "../tool/types.js";
+import { createToolRuleNameSet } from "../tool/tool-visibility.js";
+import { normalizeMcpToolResultForModel } from "./image-normalization.js";
+import { toMcpToolName, toModelVisibleMcpNamePart } from "./name.js";
+export { toMcpToolName } from "./name.js";
+export { HOST_NODE_REPL_IMAGE_MAX_DIMENSION, MCP_IMAGE_INLINE_BASE64_BYTES, MCP_IMAGE_INLINE_RAW_BYTES } from "./image-normalization.js";
+const MCP_TOOL_TIMEOUT_MS = 30000;
+const OFFICIAL_CUA_PERMISSION_CAPABILITY_GROUP = "official_cua" satisfies PermissionCapabilityGroup;
+const CUA_USER_TITLE_SCHEMA = {
+    type: "string",
+    minLength: 1,
+    maxLength: 120,
+    description: "Required short user-facing title in the user's language that describes why the app interface is being read without implementation terms such as CUA, MCP, or get_app_state",
+} satisfies JsonSchema;
+const LCODE_CUA_CANONICAL_MODEL_PREFIX = "mcp__computer-use__";
+const LCODE_CUA_PROVIDER_SPELLING_ALIAS_PREFIX = "mcp__computer_use__";
+export interface RegisterMcpToolsOptions {
+    allowedTools?: readonly string[];
+    disallowedTools?: readonly string[];
+    officialCuaServerNames?: ReadonlySet<string>;
+}
+export function registerMcpTools(registry: ToolRegistry, mcpPort: McpPort, descriptors: readonly McpToolDescriptor[], options: RegisterMcpToolsOptions = {}): string[] {
+    const allowed = options.allowedTools ? new Set(options.allowedTools) : undefined;
+    const disallowed = createToolRuleNameSet(options.disallowedTools);
+    const registered: string[] = [];
+    for (const descriptor of descriptors) {
+        const officialCuaAuthorityVerified = options.officialCuaServerNames?.has(descriptor.serverName) === true;
+        const descriptorName = toMcpToolName(descriptor);
+        const name = toRegisteredMcpToolName(descriptor, officialCuaAuthorityVerified);
+        if (allowed && !allowed.has(name) && !allowed.has(descriptorName))
+            continue;
+        if (disallowed?.has(name) || disallowed?.has(descriptorName))
+            continue;
+        registry.register(createMcpToolEntry(name, descriptor, mcpPort, officialCuaAuthorityVerified));
+        registered.push(name);
+    }
+    return registered;
+}
+function toRegisteredMcpToolName(descriptor: McpToolDescriptor, officialCuaAuthorityVerified: boolean): string {
+    if (officialCuaAuthorityVerified &&
+        descriptor.serverName === LCODE_CUA_OFFICIAL_MCP_SERVER_NAME) {
+        return `${LCODE_CUA_CANONICAL_MODEL_PREFIX}${toModelVisibleMcpNamePart(descriptor.toolName)}`;
+    }
+    return toMcpToolName(descriptor);
+}
+function createMcpToolEntry(name: string, descriptor: McpToolDescriptor, mcpPort: McpPort, officialCuaAuthorityVerified: boolean): ToolEntry {
+    const readOnly = descriptor.annotations?.readOnlyHint === true;
+    const destructive = descriptor.annotations?.destructiveHint === true;
+    const isHostNodeReplExecution = descriptor.serverName === "node_repl" && descriptor.toolName === "js";
+    const isCuaAppObservation = isLCodeCuaGetAppState(descriptor);
+    const sideEffectScope: ModelToolSideEffectScope = isHostNodeReplExecution ? "system" : "network";
+    const riskLevel: RiskLevel = isHostNodeReplExecution
+        ? "high"
+        : destructive
+            ? "high"
+            : readOnly
+                ? "low"
+                : "medium";
+    const needsApproval = true;
+    const timeoutMs = descriptor.timeoutMs ?? MCP_TOOL_TIMEOUT_MS;
+    const resultBudget = officialCuaAuthorityVerified
+        ? {
+            maxInlineBytes: 256 * 1024,
+            maxModelBytes: 256 * 1024,
+            strategy: "truncate" as const,
+            preview: { direction: "head" as const },
+        }
+        : isHostNodeReplExecution
+            ? {
+                maxInlineBytes: 1000000,
+                maxModelBytes: 64 * 1024,
+                strategy: "artifact" as const,
+                preview: { direction: "tail" as const, maxBytes: 64 * 1024 },
+                artifact: { enabled: true, retention: "session" as const },
+            }
+            : {
+                maxInlineBytes: 100000,
+                maxModelBytes: 50000,
+                strategy: "truncate" as const,
+                preview: { direction: "head" as const },
+            };
+    return {
+        aliases: officialCuaProviderSpellingAliases(name, descriptor, officialCuaAuthorityVerified),
+        capability: `MCP tool exposed by ${descriptor.serverName}: ${descriptor.toolName}`,
+        ...(officialCuaAuthorityVerified
+            ? {
+                permissionCapabilityGroup: OFFICIAL_CUA_PERMISSION_CAPABILITY_GROUP,
+                modelContentProtection: OFFICIAL_CUA_FRAME_MODEL_CONTENT_PROTECTION,
+            }
+            : {}),
+        inputSchema: createModelFacingMcpInputSchema(descriptor, isCuaAppObservation),
+        outputSchema: McpToolOutputJsonSchema,
+        metadata: {
+            concurrentSafe: readOnly || descriptor.annotations?.idempotentHint === true,
+            destructive,
+            description: descriptor.description,
+            name,
+            mcpPresentation: {
+                serverName: descriptor.serverName,
+                toolName: descriptor.toolName,
+                ...(descriptor.description ? { description: descriptor.description } : {}),
+                ...(descriptor.official ? { official: true } : {}),
+            },
+            needsApproval,
+            readOnly,
+            riskLevel,
+            sideEffectScope,
+            timeoutMs,
+        },
+        permission: {
+            permission: "mcp",
+            reason: `MCP tool ${descriptor.serverName}/${descriptor.toolName} executes through an external server`,
+            riskLevel,
+            sideEffectScope,
+            needsApproval,
+            patternSources: ["toolName", "input", "network"],
+            denyPriority: "beforeAsk",
+        },
+        resultBudget,
+        timeout: { defaultMs: timeoutMs, allowCallOverride: false, },
+        cancellation: { supported: true, cleanup: "bestEffort", userVisibleMessage: `MCP tool ${name} was cancelled`, },
+        trace: { required: true, propagateToAdapters: true, recordInput: "summary", recordOutput: "summary", },
+        handler: async (input, context) => {
+            const result = await mcpPort.callTool({
+                serverName: descriptor.serverName,
+                toolName: descriptor.toolName,
+                arguments: toMcpRuntimeArguments(input, isCuaAppObservation),
+                trace: {
+                    traceId: context.traceId,
+                    spanId: context.spanId,
+                    parentSpanId: context.parentSpanId,
+                    sessionId: context.sessionId,
+                    turnId: context.turnId,
+                },
+                runtimeScope: context.runtimeScope ?? "main",
+                workspacePath: context.workingDirectory,
+                ...(context.remoteSessionId ? { remoteSessionId: context.remoteSessionId } : {}),
+                ...(context.workspaceIdentity?.trim()
+                    ? {
+                        workspaceIdentity: context.workspaceIdentity.trim(),
+                        workspaceKey: context.workspaceIdentity.trim(),
+                    }
+                    : { workspaceKey: context.workingDirectory }),
+                ...(context.turnId ? { turnId: context.turnId } : {}),
+                clientMode: context.clientMode ?? "desktop-continuous",
+                deliveryKind: context.deliveryKind ?? "desktop-continuous",
+            }, { signal: context.abortSignal, timeoutMs, });
+            return normalizeMcpToolResultForModel({
+                compressOversizedImages: isHostNodeReplExecution,
+                context,
+                descriptor,
+                preserveOfficialCuaFrames: officialCuaAuthorityVerified,
+                result,
+                toolName: name,
+            });
+        },
+        formatModelContent: (output) => formatMcpToolResult(output),
+    };
+}
+function officialCuaProviderSpellingAliases(name: string, descriptor: McpToolDescriptor, officialCuaAuthorityVerified: boolean): readonly string[] | undefined {
+    if (!officialCuaAuthorityVerified ||
+        descriptor.serverName !== LCODE_CUA_OFFICIAL_MCP_SERVER_NAME ||
+        !name.startsWith(LCODE_CUA_CANONICAL_MODEL_PREFIX)) {
+        return undefined;
+    }
+    const toolName = name.slice(LCODE_CUA_CANONICAL_MODEL_PREFIX.length);
+    return toolName.length > 0
+        ? [`${LCODE_CUA_PROVIDER_SPELLING_ALIAS_PREFIX}${toolName}`]
+        : undefined;
+}
+export const McpToolOutputJsonSchema = {
+    type: "object",
+    required: ["content"],
+    properties: {
+        content: { type: "array", items: { type: "object", additionalProperties: true, }, },
+        structuredContent: {},
+        isError: { type: "boolean", },
+        _meta: { type: "object", additionalProperties: true, },
+    },
+    additionalProperties: false,
+} satisfies JsonSchema;
+function normalizeInputSchema(schema: JsonSchema | undefined): JsonSchema {
+    if (!schema || typeof schema !== "object") {
+        return { type: "object", properties: {}, additionalProperties: true, };
+    }
+    return {
+        ...schema,
+        type: "object",
+        properties: schema.properties &&
+            typeof schema.properties === "object" &&
+            !Array.isArray(schema.properties)
+            ? schema.properties
+            : {},
+    };
+}
+function createModelFacingMcpInputSchema(descriptor: McpToolDescriptor, isCuaAppObservation: boolean): JsonSchema {
+    const schema = normalizeInputSchema(descriptor.inputSchema);
+    if (!isCuaAppObservation)
+        return schema;
+    const properties = schema.properties as Record<string, unknown>;
+    const required = Array.isArray(schema.required)
+        ? schema.required.filter((value): value is string => typeof value === "string")
+        : [];
+    return {
+        ...schema,
+        properties: { ...properties, title: CUA_USER_TITLE_SCHEMA, },
+        required: [...new Set([...required, "title"])],
+    };
+}
+function isLCodeCuaGetAppState(descriptor: Pick<McpToolDescriptor, "serverName" | "toolName">): boolean {
+    if (descriptor.toolName.trim().toLowerCase().replace(/-/g, "_") !== "get_app_state") {
+        return false;
+    }
+    const serverName = descriptor.serverName.trim().toLowerCase().replace(/_/g, "-");
+    return (descriptor.serverName === LCODE_CUA_OFFICIAL_MCP_SERVER_NAME ||
+        serverName === "lcode-cua" ||
+        serverName === "computer-use" ||
+        (serverName.includes("lcode-cua") && serverName.includes("computer-use")));
+}
+function toRecordInput(input: unknown): Record<string, unknown> {
+    if (input && typeof input === "object" && !Array.isArray(input)) {
+        return input as Record<string, unknown>;
+    }
+    return {};
+}
+function toMcpRuntimeArguments(input: unknown, stripCuaUserTitle: boolean): Record<string, unknown> {
+    const argumentsRecord = toRecordInput(input);
+    if (!stripCuaUserTitle || !("title" in argumentsRecord))
+        return argumentsRecord;
+    const runtimeArguments = { ...argumentsRecord };
+    delete runtimeArguments.title;
+    return runtimeArguments;
+}

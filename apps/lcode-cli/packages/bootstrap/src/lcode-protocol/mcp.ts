@@ -1,0 +1,91 @@
+import { createConfig, resolvePath } from "@lcode/adapters/config";
+import type { Logger, McpConnectionSnapshot, McpPort, McpServerStatus } from "@lcode/contracts";
+import { lcodeMcpListParamsSchema, lcodeMcpListResultSchema, type LCodeMcpListResult } from "@lcode/shared";
+import { listMcpServerStatuses, omitMcpServers, resolveTrustedOfficialCuaServerNames } from "../mcp-config.js";
+import { StartupTimer, startupNow } from "../startup-logging.js";
+import { getCliStorageRoot } from "../app/paths.js";
+import { resolveStartupPlugins } from "../app/startup-marks.js";
+import { protocolMcpServersToRuntimeMcpConfig } from "./protocol-mcp-config.js";
+import { parseParams, type LCodeProtocolAgentServerContext } from "./server-types.js";
+const noopLogger: Logger = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined, child: () => noopLogger, };
+const MCP_OAUTH_AUTHORIZATION_STATUS_WAIT_MS = 5000;
+const MCP_OAUTH_AUTHORIZATION_STATUS_POLL_MS = 100;
+export async function listMcpServers(context: LCodeProtocolAgentServerContext, rawParams: unknown): Promise<LCodeMcpListResult> {
+    const params = parseParams(lcodeMcpListParamsSchema, rawParams);
+    const workingDirectory = params.workspace.workspacePath;
+    const configResult = createConfig({ env: context.deps.env, workingDirectory, });
+    const cliStorageRoot = getCliStorageRoot(resolvePath(configResult.config.storage.dir));
+    const startupTimer = new StartupTimer(context.logger ?? noopLogger, {
+        module: "bootstrap.lcode_protocol.mcp",
+        workspaceKey: params.workspace.workspaceKey,
+        workspacePath: params.workspace.workspacePath,
+    }, startupNow());
+    const pluginOutcome = resolveStartupPlugins({
+        cliStorageRoot,
+        configResult,
+        env: context.deps.env,
+        logger: context.logger,
+        options: {},
+        startupTimer,
+        workingDirectory,
+    });
+    const explicitMcpServersProvided = params.mcpServers !== undefined;
+    const explicitRuntimeMcp = protocolMcpServersToRuntimeMcpConfig(params.mcpServers);
+    const configuredMcpServers = {
+        ...pluginOutcome.mcpServers,
+        ...(explicitMcpServersProvided
+            ? (explicitRuntimeMcp?.servers ?? {})
+            : configResult.config.mcp.servers),
+    };
+    const trustedOfficialCuaServerNames = resolveTrustedOfficialCuaServerNames(configuredMcpServers, pluginOutcome.mcpServers);
+    const untrustedProjectMcpServers = new Set<string>();
+    const mcpPort = context.deps.mcpPort;
+    if (mcpPort) {
+        if (params.mode === "status") {
+            const statuses = await listMcpServerStatuses(mcpPort, configuredMcpServers, untrustedProjectMcpServers);
+            return lcodeMcpListResultSchema.parse({ statuses });
+        }
+        const connectPromise = mcpPort.connectConfiguredServers(omitMcpServers(configuredMcpServers, untrustedProjectMcpServers, trustedOfficialCuaServerNames), { revalidate: true, workingDirectory, });
+        const pendingAuthorizationSnapshot = await waitForOAuthAuthorizationSnapshot(mcpPort, connectPromise);
+        if (pendingAuthorizationSnapshot) {
+            void connectPromise.catch((error) => {
+                context.logger?.warn("MCP background authorization connection failed", {
+                    error: error instanceof Error ? error.message : String(error),
+                    event: "mcp.authorization.background.failed",
+                    workspaceKey: params.workspace.workspaceKey,
+                    workspacePath: params.workspace.workspacePath,
+                });
+            });
+            return lcodeMcpListResultSchema.parse({ statuses: pendingAuthorizationSnapshot.statuses, });
+        }
+        await connectPromise;
+    }
+    const statuses = await listMcpServerStatuses(mcpPort, configuredMcpServers, untrustedProjectMcpServers);
+    return lcodeMcpListResultSchema.parse({ statuses });
+}
+async function waitForOAuthAuthorizationSnapshot(mcpPort: McpPort, connectPromise: Promise<McpConnectionSnapshot>): Promise<McpConnectionSnapshot | undefined> {
+    const startedAt = Date.now();
+    while (Date.now() - startedAt < MCP_OAUTH_AUTHORIZATION_STATUS_WAIT_MS) {
+        const race = await Promise.race([
+            connectPromise.then((snapshot) => ({ kind: "completed" as const, snapshot }), (error: unknown) => ({ kind: "failed" as const, error })),
+            delay(MCP_OAUTH_AUTHORIZATION_STATUS_POLL_MS).then(() => ({ kind: "poll" as const })),
+        ]);
+        if (race.kind === "completed") {
+            return undefined;
+        }
+        if (race.kind === "failed") {
+            throw race.error;
+        }
+        const statuses = await mcpPort.status();
+        if (hasPendingOAuthAuthorization(statuses)) {
+            return { statuses, tools: await mcpPort.listTools(), };
+        }
+    }
+    return undefined;
+}
+function hasPendingOAuthAuthorization(statuses: Record<string, McpServerStatus>): boolean {
+    return Object.values(statuses).some((status) => Boolean(status.authorization?.authorizationUrl));
+}
+function delay(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}

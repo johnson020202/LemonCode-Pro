@@ -1,0 +1,50 @@
+packages:
+  - packages/*
+  - apps/lcode-cli
+  - apps/lcode-cli/packages/*
+allowBuilds:
+  cpu-features: true
+  esbuild: true
+  koffi: true
+  node-pty: true
+  protobufjs: true
+  ssh2: true
+  unsafe-pointer: true
+overrides:
+  "@ai-sdk/anthropic": 3.0.81
+  "@ai-sdk/provider-utils@>=4 <4.0.33": 4.0.33
+  "@ai-sdk/openai-compatible": 2.0.60
+  "@jimp/core@0.22.12>file-type": 21.3.3
+  "@tailwindcss/typography>postcss-selector-parser": 7.1.6
+  "ansi-to-react>linkify-it": 5.0.2
+  braces: 3.0.3
+  "concurrently>shell-quote": 1.12.0
+  "get-uri>basic-ftp": 6.2.2
+  "http-mitm-proxy>uuid": 11.1.1
+  "katex@<0.19": 0.19.0
+  node-forge: 1.4.0
+  "oxfmt>tinypool": 2.2.0
+  react: 19.2.7
+  react-dom: 19.2.7
+  "release-it>undici": 6.29.0
+  "tsup>esbuild": 0.28.2
+  "vis-timeline>moment": 2.31.0
+patchedDependencies:
+  "@ai-sdk/anthropic@3.0.81": patches/@ai-sdk__anthropic@3.0.81.patch
+  "@ai-sdk/openai-compatible@2.0.60": patches/@ai-sdk__openai-compatible@2.0.60.patch
+  "@jimp/core@0.22.12": patches/@jimp__core@0.22.12.patch
+  braces@3.0.3: patches/braces@3.0.3.patch
+  node-forge@1.4.0: patches/node-forge@1.4.0.patch
+supportedArchitectures:
+  cpu:
+    - current
+    - x64
+    - arm64
+  libc:
+    - current
+    - glibc
+  os:
+    - current
+    - darwin
+    - linux
+    - win32

@@ -1,0 +1,32 @@
+{
+  "name": "@lcode/web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "test": "node --import tsx --test \"test/*.test.mjs\"",
+    "test:mobile:contract": "node --import tsx --test test/pairingCredentialStore.test.mjs test/pairingFrames.test.mjs test/mirrorReconnect.test.mjs",
+    "test:mobile:layout": "node --test --test-concurrency=1 test/mobile-settings-dialogs.test.mjs test/mobile-workspace-overlays.test.mjs",
+    "lint": "oxlint",
+    "lint:fix": "oxlint --fix"
+  },
+  "dependencies": {
+    "@lcode/client": "workspace:*",
+    "@lcode/services": "workspace:*",
+    "@lcode/shared": "workspace:*",
+    "@lcode/ui": "workspace:*",
+    "react": "^19.2.4",
+    "react-dom": "^19.2.4"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.2.2",
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^6.0.1",
+    "tailwindcss": "^4.2.2",
+    "typescript": "^6.0.2",
+    "vite": "^8.0.2",
+    "ws": "^8.20.0"
+  }
+}

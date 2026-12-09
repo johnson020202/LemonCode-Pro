@@ -1,0 +1,220 @@
+import { Buffer } from "node:buffer";
+import { type BackgroundTaskInfo, type MessageWithParts, type SessionEvent, type SessionInfo, type SessionProjection, STREAM_RECOVERY_DISCARDED_ERROR_NAME } from "@lcode/contracts";
+import type { LCodeSessionEndedSubagent, LCodeSessionRunningSubagent } from "@lcode/shared";
+import { collectCandidates, stringField, type SubagentCandidate, asRecord, nonEmptyString } from "./subagent-session-candidates.js";
+const CANCELLATION_PATTERN = /abort|cancel|interrupt|stop/i;
+interface SessionSubagentProjection { revision: number; running: LCodeSessionRunningSubagent[]; ended: LCodeSessionEndedSubagent[]; }
+interface ProjectSessionSubagentsInput {
+    revision: number;
+    parentSession: SessionInfo;
+    messages: readonly MessageWithParts[];
+    childSessionsById: ReadonlyMap<string, SessionInfo>;
+    childMessagesById: ReadonlyMap<string, readonly MessageWithParts[]>;
+    childProjectionsById: ReadonlyMap<string, SessionProjection>;
+    parentProjection?: SessionProjection;
+    parentEvents?: readonly SessionEvent[];
+}
+export function collectSubagentChildSessionIds(session: SessionInfo, messages: readonly MessageWithParts[], parentEvents?: readonly SessionEvent[]): string[] {
+    return collectCandidates(session, messages, parentEvents).map((candidate) => candidate.childSessionId);
+}
+function lastChildOutcome(messages: readonly MessageWithParts[] | undefined): { endedAt?: number; status?: "success" | "failed" | "cancelled"; summary?: string; } {
+    if (!messages || messages.length === 0)
+        return {};
+    const assistantMessages = messages.filter((message) => message.info.role === "assistant");
+    const last = assistantMessages.at(-1);
+    if (!last || last.info.role !== "assistant")
+        return {};
+    if (last.info.error && last.info.error.name === STREAM_RECOVERY_DISCARDED_ERROR_NAME) {
+        return {};
+    }
+    const text = last.parts
+        .flatMap((part) => (part.type === "text" && part.ignored !== true ? [part.text.trim()] : []))
+        .filter(Boolean)
+        .join("\n\n");
+    const errorName = last.info.error?.name;
+    const errorSummary = last.info.error
+        ? (stringField(last.info.error.data ?? {}, "message", "error", "detail") ?? errorName)
+        : undefined;
+    const hasToolRound = last.parts.some((part) => part.type === "tool");
+    return {
+        ...(last.info.time.completed ? { endedAt: last.info.time.completed } : {}),
+        ...(text || errorSummary ? { summary: text || errorSummary } : {}),
+        ...(errorName
+            ? { status: CANCELLATION_PATTERN.test(errorName) ? "cancelled" : "failed" }
+            :
+                !hasToolRound && (last.info.time.completed || last.info.finish)
+                    ? { status: "success" }
+                    : {}),
+    };
+}
+function findBackgroundTask(projection: SessionProjection | undefined, candidate: SubagentCandidate): BackgroundTaskInfo | undefined {
+    return projection?.backgroundTasks.find((task) => task.taskKind === "subagent" &&
+        (task.childSessionId === candidate.childSessionId ||
+            task.toolCallId === candidate.part.callID ||
+            task.taskId === candidate.agentId));
+}
+function runningStatus(input: {
+    background?: BackgroundTaskInfo;
+    candidate: SubagentCandidate;
+    childOutcome: ReturnType<typeof lastChildOutcome>;
+    childProjection?: SessionProjection;
+    parentProjection?: SessionProjection;
+}): LCodeSessionRunningSubagent["status"] | undefined {
+    if (input.background?.status === "running") {
+        return input.background.blocked ? "blocked" : "running";
+    }
+    if (input.childProjection?.status === "waiting")
+        return "waiting";
+    if (input.childProjection?.status === "running")
+        return "running";
+    if (input.candidate.runInBackground &&
+        input.background === undefined &&
+        input.childProjection === undefined &&
+        input.candidate.stoppedStatus === undefined &&
+        input.childOutcome.status === undefined) {
+        return "running";
+    }
+    if (input.parentProjection?.activeToolCalls.some((tool) => tool.toolCallId === input.candidate.part.callID &&
+        (tool.status === "pending" || tool.status === "running"))) {
+        return "running";
+    }
+    return input.parentProjection &&
+        (input.candidate.part.state.status === "pending" ||
+            input.candidate.part.state.status === "running")
+        ? "running"
+        : undefined;
+}
+function terminalBackgroundStatus(task: BackgroundTaskInfo | undefined): LCodeSessionEndedSubagent["status"] | undefined {
+    switch (task?.status) {
+        case "completed":
+            return "success";
+        case "cancelled":
+            return "cancelled";
+        case "failed":
+        case "timed_out":
+        case "spawn_error":
+            return "failed";
+        case "lost":
+            return "lost";
+        default:
+            return undefined;
+    }
+}
+function endedStatus(input: {
+    background?: BackgroundTaskInfo;
+    candidate: SubagentCandidate;
+    childOutcome: ReturnType<typeof lastChildOutcome>;
+    childProjection?: SessionProjection;
+}): LCodeSessionEndedSubagent["status"] {
+    const backgroundStatus = terminalBackgroundStatus(input.background);
+    if (backgroundStatus)
+        return backgroundStatus;
+    if (input.childProjection?.status === "error")
+        return "failed";
+    if (input.childProjection?.status === "completed")
+        return "success";
+    if (input.candidate.part.state.status === "error") {
+        return CANCELLATION_PATTERN.test(input.candidate.part.state.error) ? "cancelled" : "failed";
+    }
+    if (input.candidate.stoppedStatus)
+        return input.candidate.stoppedStatus;
+    const outputStatus = stringField(input.candidate.output ?? {}, "status");
+    if (outputStatus === "cancelled" || outputStatus === "stopped")
+        return "cancelled";
+    if (outputStatus === "failed" || outputStatus === "error")
+        return "failed";
+    if (outputStatus === "async_launched")
+        return input.childOutcome.status ?? "lost";
+    if (input.candidate.part.state.status === "completed")
+        return "success";
+    return input.childOutcome.status ?? "lost";
+}
+function startedAt(candidate: SubagentCandidate, background?: BackgroundTaskInfo): number | undefined {
+    if (background?.startedAt)
+        return background.startedAt.getTime();
+    if (candidate.startedAt !== undefined)
+        return candidate.startedAt;
+    return "time" in candidate.part.state ? candidate.part.state.time.start : undefined;
+}
+export function projectSessionSubagents(input: ProjectSessionSubagentsInput): SessionSubagentProjection {
+    const running: LCodeSessionRunningSubagent[] = [];
+    const ended: LCodeSessionEndedSubagent[] = [];
+    for (const candidate of collectCandidates(input.parentSession, input.messages, input.parentEvents)) {
+        const childSession = input.childSessionsById.get(candidate.childSessionId);
+        if (!childSession || childSession.taskType !== "subagent_child")
+            continue;
+        const childProjection = input.childProjectionsById.get(candidate.childSessionId);
+        const background = findBackgroundTask(input.parentProjection, candidate);
+        const childOutcome = lastChildOutcome(input.childMessagesById.get(candidate.childSessionId));
+        const liveStatus = runningStatus({
+            background,
+            candidate,
+            childOutcome,
+            childProjection,
+            parentProjection: input.parentProjection,
+        });
+        const common = {
+            childSessionId: candidate.childSessionId,
+            ...(candidate.agentId ? { agentId: candidate.agentId } : {}),
+            toolCallId: candidate.part.callID,
+            subagentType: candidate.subagentType,
+            title: candidate.title,
+            ...(startedAt(candidate, background) !== undefined
+                ? { startedAt: startedAt(candidate, background) }
+                : {}),
+        };
+        if (liveStatus) {
+            running.push({ ...common, status: liveStatus });
+            continue;
+        }
+        const stateEndedAt = "time" in candidate.part.state && "end" in candidate.part.state.time
+            ? candidate.part.state.time.end
+            : undefined;
+        ended.push({
+            ...common,
+            status: endedStatus({ background, candidate, childOutcome, childProjection }),
+            ...(candidate.summary || childOutcome.summary
+                ? { summary: candidate.summary ?? childOutcome.summary }
+                : {}),
+            endedAt: background?.completedAt?.getTime() ??
+                candidate.stoppedAt ??
+                stateEndedAt ??
+                childOutcome.endedAt ??
+                childSession.time.updated,
+        });
+    }
+    running.sort((left, right) => (right.startedAt ?? 0) - (left.startedAt ?? 0) ||
+        right.childSessionId.localeCompare(left.childSessionId));
+    ended.sort((left, right) => (right.endedAt ?? 0) - (left.endedAt ?? 0) ||
+        right.childSessionId.localeCompare(left.childSessionId));
+    return { revision: input.revision, running, ended };
+}
+function encodeCursor(item: LCodeSessionEndedSubagent): string {
+    return Buffer.from(JSON.stringify({ childSessionId: item.childSessionId, endedAt: item.endedAt ?? 0 })).toString("base64url");
+}
+function decodeCursor(cursor: string | undefined): { childSessionId: string; endedAt: number; } | null {
+    if (!cursor)
+        return null;
+    try {
+        const value = asRecord(JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) as unknown);
+        const childSessionId = nonEmptyString(value.childSessionId);
+        const endedAt = value.endedAt;
+        return childSessionId && typeof endedAt === "number" ? { childSessionId, endedAt } : null;
+    }
+    catch {
+        return null;
+    }
+}
+export function paginateEndedSubagents(ended: readonly LCodeSessionEndedSubagent[], options: { cursor?: string; limit: number; }): { items: LCodeSessionEndedSubagent[]; nextCursor?: string; } {
+    const cursor = decodeCursor(options.cursor);
+    const start = cursor
+        ? ended.findIndex((item) => (item.endedAt ?? 0) < cursor.endedAt ||
+            ((item.endedAt ?? 0) === cursor.endedAt &&
+                item.childSessionId.localeCompare(cursor.childSessionId) < 0))
+        : 0;
+    if (start < 0)
+        return { items: [] };
+    const items = ended.slice(start, start + options.limit);
+    const last = items.at(-1);
+    return { items, ...(last && start + items.length < ended.length ? { nextCursor: encodeCursor(last) } : {}), };
+}

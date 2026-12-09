@@ -1,0 +1,75 @@
+import { Monitor, Moon, Settings, Settings2, Package, Bot, Palette, Sun, BarChart3, Terminal, AlarmClock, Anchor, Brain, Blocks, Globe2, Cable, WandSparkles, Keyboard, FileSearch, HardDrive, HardDriveUpload, Smartphone } from "lucide-react";
+import { isSettingsSectionEnabled, type SettingsSectionId } from "@/lib/settingsNavigation.js";
+import { THEME_OPTIONS, type Theme } from "@/useTheme.js";
+const THEME_MODE_ICONS: Partial<Record<Theme, typeof Sun>> = { system: Monitor, "zai-dark": Moon, "zai-light": Sun, };
+export const THEME_MODES: Array<{ mode: Theme; icon?: typeof Sun; }> = THEME_OPTIONS.map((option) => ({ mode: option.id, icon: THEME_MODE_ICONS[option.id], }));
+type SettingsSectionGroupId = "basics" | "agentCapabilities" | "dataAndStats";
+interface SettingsSectionDefinition {
+    id: SettingsSectionId;
+    icon: typeof Settings;
+    titleId: string;
+    contentTitleId?: string;
+    titleBadgeId?: string;
+    groupId: SettingsSectionGroupId;
+}
+const BASE_SETTINGS_SECTION_GROUPS: Array<{ id: SettingsSectionGroupId; titleId: string; }> = [
+    { id: "basics", titleId: "settings.sidebar.group.basics" },
+    { id: "agentCapabilities", titleId: "settings.sidebar.group.agentCapabilities", },
+    { id: "dataAndStats", titleId: "settings.sidebar.group.dataAndStats" },
+];
+const BASE_SETTINGS_SECTIONS: SettingsSectionDefinition[] = [
+    { id: "general", icon: Settings2, titleId: "settings.systemTitle", groupId: "basics", },
+    { id: "appearance", icon: Palette, titleId: "settings.appearanceTitle", groupId: "basics", },
+    { id: "modelProvider", icon: Package, titleId: "settings.modelProviderTitle", groupId: "basics", },
+    { id: "memory", icon: Brain, titleId: "settings.memory", groupId: "agentCapabilities", },
+    { id: "subagents", icon: Bot, titleId: "settings.subagents.title", groupId: "agentCapabilities", },
+    { id: "plugin", icon: Blocks, titleId: "settings.plugins.title", groupId: "agentCapabilities", },
+    { id: "mcp", icon: Cable, titleId: "settings.mcpTitle", groupId: "agentCapabilities", },
+    { id: "skill", icon: WandSparkles, titleId: "settings.skills.title", groupId: "agentCapabilities", },
+    { id: "commands", icon: Terminal, titleId: "settings.commands.title", groupId: "agentCapabilities", },
+    {
+        id: "automations",
+        icon: AlarmClock,
+        titleId: "settings.automations.title",
+        titleBadgeId: "settings.automations.betaBadge",
+        groupId: "agentCapabilities",
+    },
+    { id: "hooks", icon: Anchor, titleId: "settings.hooks.title", groupId: "agentCapabilities", },
+    { id: "browser", icon: Globe2, titleId: "settings.browser.title", groupId: "basics", },
+    { id: "computerUse", icon: Monitor, titleId: "settings.computerUse.title", groupId: "basics", },
+    { id: "remoteControl", icon: Smartphone, titleId: "settings.remoteControl.title", groupId: "basics", },
+    { id: "shortcuts", icon: Keyboard, titleId: "settings.shortcuts.title", groupId: "basics", },
+    { id: "workspaceFileSearch", icon: FileSearch, titleId: "settings.workspaceFileSearch.title", groupId: "basics", },
+    { id: "gitBackup", icon: HardDriveUpload, titleId: "settings.gitBackup.title", groupId: "dataAndStats", },
+    { id: "storage", icon: HardDrive, titleId: "settings.storageTitle", groupId: "dataAndStats", },
+    { id: "usage", icon: BarChart3, titleId: "settings.usageTitle", groupId: "dataAndStats", },
+];
+export const SETTINGS_SECTIONS = BASE_SETTINGS_SECTIONS.filter((section) => section.id !== "computerUse" &&
+    section.id !== "remoteControl" &&
+    isSettingsSectionEnabled(section.id));
+interface SettingsPageConfigOptions { isDesktop?: boolean; isMacDesktop?: boolean; isWindowsDesktop?: boolean; }
+export function hasDesktopPlatformCapability({ isDesktop = false, isMacDesktop = false, isWindowsDesktop = false, }: SettingsPageConfigOptions = {}): boolean {
+    return isDesktop || isMacDesktop || isWindowsDesktop;
+}
+export function createSettingsPageConfig(options: SettingsPageConfigOptions = {}) {
+    const showComputerUse = hasDesktopPlatformCapability(options);
+    const showRemoteControl = showComputerUse;
+    const settingsSections = BASE_SETTINGS_SECTIONS.filter((section) => {
+        if (section.id === "computerUse" && !showComputerUse)
+            return false;
+        if (section.id === "remoteControl" && !showRemoteControl)
+            return false;
+        return isSettingsSectionEnabled(section.id);
+    });
+    const settingsSectionGroups = BASE_SETTINGS_SECTION_GROUPS.map((group) => ({ ...group, sections: settingsSections.filter((section) => section.groupId === group.id), })).filter((group) => group.sections.length > 0);
+    return { settingsSectionGroups, settingsSections };
+}
+export function resolveSettingsSectionForPlatform(section: SettingsSectionId, visibleSections: ReadonlyArray<Pick<SettingsSectionDefinition, "id">>, fallbackSection: SettingsSectionId = "general"): SettingsSectionId {
+    if (visibleSections.some((candidate) => candidate.id === section))
+        return section;
+    if (visibleSections.some((candidate) => candidate.id === fallbackSection)) {
+        return fallbackSection;
+    }
+    return visibleSections[0]?.id ?? "general";
+}
+export type { SettingsSectionId };

@@ -1,0 +1,139 @@
+import { RefreshCcw } from "lucide-react";
+import { Fragment, lazy, useState } from "react";
+import { APP_USAGE_RANGES } from "@lcode/shared";
+import type { AppUsageRange, AppUsageSnapshot } from "@lcode/shared";
+import { Button } from "@/components/ui/button.js";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs.js";
+import { useLCodeIntl } from "@/i18n/IntlProvider.js";
+import { useAppUsageStats } from "@/hooks/useUsageStats.js";
+import { UsageChartLoadBoundary } from "@/settings/usage-stats/UsageChartLoadBoundary.js";
+import { UsageHeatmap } from "@/settings/usage-stats/UsageHeatmap.js";
+import { UsageStatsErrorNotice } from "@/settings/usage-stats/UsageStatsErrorNotice.js";
+import { USAGE_STATS_TABS_LIST_CLASS, USAGE_STATS_TABS_TRIGGER_CLASS, UsageEmptyState, formatCompactNumber, formatSummaryCompactTokenUsage } from "@/settings/usage-stats/usageStatsUiParts.js";
+const AppUsageDailyModelTrendChart = lazy(() => import("@/settings/usage-stats/AppUsageDailyModelTrendChart.js").then((module) => ({ default: module.AppUsageDailyModelTrendChart, })));
+const AppUsageModelUsagePieChart = lazy(() => import("@/settings/usage-stats/AppUsageModelUsagePieChart.js").then((module) => ({ default: module.AppUsageModelUsagePieChart, })));
+export function AppUsagePanel() {
+    const { intl, locale } = useLCodeIntl();
+    const [range, setRange] = useState<AppUsageRange>("7d");
+    const { snapshot: lifetimeSnapshot, refresh: refreshLifetime } = useAppUsageStats("all");
+    const { snapshot, loading, error, refresh } = useAppUsageStats(range);
+    if (loading && !snapshot) {
+        return (<div className="space-y-5">
+        <AppUsageLifetimeSummaryStrip snapshot={lifetimeSnapshot}/>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-ui-base font-medium text-foreground">
+            {intl.formatMessage({ id: "settings.usage.appUsageRangeTitle" })}
+          </div>
+          <AppUsageRangeTabs range={range} onRangeChange={setRange}/>
+        </div>
+        
+        <UsageEmptyState title={intl.formatMessage({ id: "settings.usage.loadingTitle" })} description={intl.formatMessage({ id: "settings.usage.appUsageLoadingDescription", })}/>
+      </div>);
+    }
+    if (!snapshot) {
+        return (<div className="space-y-5">
+        <AppUsageLifetimeSummaryStrip snapshot={lifetimeSnapshot}/>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-ui-base font-medium text-foreground">
+            {intl.formatMessage({ id: "settings.usage.appUsageRangeTitle" })}
+          </div>
+          <AppUsageRangeTabs range={range} onRangeChange={setRange}/>
+        </div>
+        {error ? <UsageStatsErrorNotice error={error}/> : null}
+        <UsageEmptyState title={intl.formatMessage({ id: "settings.usage.emptyTitle" })} description={intl.formatMessage({ id: "settings.usage.emptyDescription", })}/>
+      </div>);
+    }
+    return (<div className="space-y-5">
+      <AppUsageLifetimeSummaryStrip snapshot={lifetimeSnapshot}/>
+      {lifetimeSnapshot?.heatmap.weeks.length ? (<UsageHeatmap locale={locale} intl={intl} weeks={lifetimeSnapshot.heatmap.weeks}/>) : null}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="text-ui-base font-medium text-foreground">
+          {intl.formatMessage({ id: "settings.usage.appUsageRangeTitle" })}
+        </div>
+        <AppUsageRangeTabs range={range} onRangeChange={setRange}/>
+      </div>
+      {error ? <UsageStatsErrorNotice error={error}/> : null}
+      <UsageChartLoadBoundary scope="settings.usage.app-daily-model-chart" resetKeys={[snapshot.range, snapshot.generatedAt]} loadingDescription={intl.formatMessage({ id: "settings.usage.appUsageLoadingDescription", })}>
+        <AppUsageDailyModelTrendChart snapshot={snapshot}/>
+      </UsageChartLoadBoundary>
+      <UsageChartLoadBoundary scope="settings.usage.app-model-pie-chart" resetKeys={[snapshot.range, snapshot.generatedAt, "model-pie"]} loadingDescription={intl.formatMessage({ id: "settings.usage.appUsageLoadingDescription", })}>
+        <AppUsageModelUsagePieChart snapshot={snapshot}/>
+      </UsageChartLoadBoundary>
+      <div className="flex justify-end">
+        <Button type="button" variant="outline" size="sm" className="h-8 rounded-md bg-background" onClick={() => {
+            void Promise.all([refresh(), refreshLifetime()]);
+        }}>
+          <RefreshCcw className="size-3.5"/>
+          {intl.formatMessage({ id: "settings.usage.refresh" })}
+        </Button>
+      </div>
+    </div>);
+}
+function AppUsageLifetimeSummaryStrip({ snapshot }: { snapshot: AppUsageSnapshot | null; }) {
+    const { intl, locale } = useLCodeIntl();
+    const items = [
+        {
+            label: intl.formatMessage({ id: "settings.usage.lifetimeTotalTokens" }),
+            value: snapshot ? formatSummaryCompactTokenUsage(locale, snapshot.summary.totalTokens) : "--",
+        },
+        {
+            label: intl.formatMessage({ id: "settings.usage.lifetimePeakTokens" }),
+            value: snapshot
+                ? formatSummaryCompactTokenUsage(locale, snapshot.summary.peakDayTokens)
+                : "--",
+        },
+        {
+            label: intl.formatMessage({ id: "settings.usage.longestSession" }),
+            value: snapshot ? formatAppUsageDuration(snapshot.summary.longestSessionMs, intl) : "--",
+        },
+        {
+            label: intl.formatMessage({ id: "settings.usage.currentStreak" }),
+            value: snapshot ? formatAppUsageDays(snapshot.summary.currentStreakDays, intl, locale) : "--",
+        },
+        {
+            label: intl.formatMessage({ id: "settings.usage.longestStreak" }),
+            value: snapshot ? formatAppUsageDays(snapshot.summary.longestStreakDays, intl, locale) : "--",
+        },
+    ];
+    return (<section className="grid grid-cols-2 gap-px overflow-hidden rounded-xl bg-border sm:flex sm:flex-row sm:items-center sm:gap-0 sm:bg-surface">
+      {items.map((item, index) => (<Fragment key={item.label}>
+          {index > 0 ? (<div aria-hidden="true" className="hidden h-7 w-px bg-border sm:block"/>) : null}
+          <div className={`min-w-0 flex-1 bg-surface px-3 py-3 text-center sm:px-4 ${index === items.length - 1 ? "col-span-2 sm:col-span-1" : ""}`}>
+            <div className="text-ui-lg font-medium wrap-anywhere text-foreground">{item.value}</div>
+            <div className="mt-1 text-ui-sm wrap-anywhere text-foreground-subtle sm:text-ui-base">
+              {item.label}
+            </div>
+          </div>
+        </Fragment>))}
+    </section>);
+}
+function formatAppUsageDays(days: number, intl: ReturnType<typeof useLCodeIntl>["intl"], locale: string): string {
+    return `${formatCompactNumber(locale, days)} ${intl.formatMessage({ id: "settings.usage.duration.day", })}`;
+}
+export function formatAppUsageDuration(durationMs: number, intl: ReturnType<typeof useLCodeIntl>["intl"]): string {
+    const totalMinutes = Math.max(0, Math.floor(durationMs / 60000));
+    const days = Math.floor(totalMinutes / (24 * 60));
+    const hours = Math.floor((totalMinutes % (24 * 60)) / 60);
+    const minutes = totalMinutes % 60;
+    const parts: string[] = [];
+    if (days > 0) {
+        parts.push(`${days} ${intl.formatMessage({ id: "settings.usage.duration.day" })}`);
+    }
+    if (hours > 0) {
+        parts.push(`${hours} ${intl.formatMessage({ id: "settings.usage.duration.hour" })}`);
+    }
+    if (minutes > 0 || parts.length === 0) {
+        parts.push(`${minutes} ${intl.formatMessage({ id: "settings.usage.duration.minute" })}`);
+    }
+    return parts.join(" ");
+}
+function AppUsageRangeTabs({ range, onRangeChange, }: { range: AppUsageRange; onRangeChange: (range: AppUsageRange) => void; }) {
+    const { intl } = useLCodeIntl();
+    return (<Tabs value={range} onValueChange={(value) => onRangeChange(value as AppUsageRange)} className="max-w-full shrink-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <TabsList className={USAGE_STATS_TABS_LIST_CLASS}>
+        {APP_USAGE_RANGES.filter((option) => option !== "all").map((option) => (<TabsTrigger key={option} value={option} className={USAGE_STATS_TABS_TRIGGER_CLASS}>
+            {intl.formatMessage({ id: `settings.usage.range.${option}` })}
+          </TabsTrigger>))}
+      </TabsList>
+    </Tabs>);
+}
