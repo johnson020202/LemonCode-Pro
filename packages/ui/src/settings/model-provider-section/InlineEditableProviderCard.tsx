@@ -102,7 +102,7 @@ export function InlineEditableProviderCard({ provider, onSave, onAddPersonalMode
     const { dismissFeedback, showFeedback } = useProviderDetailFeedback();
     const [editingName, setEditingName] = useState(false);
     const [nameValue, setNameValue] = useState(getProviderFormLabel(provider));
-    const [apiFormat, setApiFormat] = useState<ProviderApiType>(provider.config.api?.type ?? "anthropic-messages");
+    const [apiFormat, setApiFormat] = useState<ProviderApiType>(provider.config.api?.type ?? "openai-chat-completions");
     const [baseUrlValue, setBaseUrlValue] = useState(provider.config.api?.baseUrl ?? "");
     const [savingEnabled, setSavingEnabled] = useState(false);
     const authoritativeModels = useMemo(() => resolveVisibleProviderModelsForEdit(provider), [provider]);
@@ -136,12 +136,12 @@ export function InlineEditableProviderCard({ provider, onSave, onAddPersonalMode
     };
     const draftRef = useRef<ProviderDraftValues>({
         nameValue: getProviderFormLabel(provider),
-        apiFormat: provider.config.api?.type ?? "anthropic-messages",
+        apiFormat: provider.config.api?.type ?? "openai-chat-completions",
         baseUrlValue: provider.config.api?.baseUrl ?? "",
         apiKeyValue: getProviderFormApiKey(provider),
     });
     useEffect(() => {
-        const resolvedApiFormat = provider.config.api?.type ?? "anthropic-messages";
+        const resolvedApiFormat = provider.config.api?.type ?? "openai-chat-completions";
         const resolvedBaseUrl = provider.config.api?.baseUrl ?? "";
         const resolvedApiKey = getProviderFormApiKey(provider);
         const resolvedLabel = getProviderFormLabel(provider);

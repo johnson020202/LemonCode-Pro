@@ -71,7 +71,7 @@ export function Root(props: RootProps) {
         
         <ServiceProvider services={props.services}>
           <PlatformProvider platform={props.platform}>
-            <StoreProvider broadcastService={props.services.broadcastService} initialIsRestoringOAuthSession>
+            <StoreProvider broadcastService={props.services.broadcastService} initialIsRestoringOAuthSession={!props.navigationStorageKey}>
               <TabStoreProvider>
                 <DiffsWorkerPoolProvider>
                   <AssistantCodeCommentFeatureProvider enabled={props.assistantCodeCommentCardsEnabled}>
@@ -227,11 +227,14 @@ function RootInner({ services, platform, initialWorkspaceAbsPath, unavailableWor
     }, [tabStoreApi]);
     const refreshProviderState = useRootProviderStateRefresh(services);
     useRootProviderSettingsSnapshot(services);
+    const isRemoteMirror = Boolean(navigationStorageKey);
     useEffect(() => {
         let disposed = false;
         void (async () => {
             try {
-                await ensureProviderFamilyDomainMigration(services);
+                if (!isRemoteMirror) {
+                    await ensureProviderFamilyDomainMigration(services);
+                }
             }
             catch (error) {
                 logger.warn("[Root] provider family domain \u8FC1\u79FB\u5931\u8D25\uFF0C\u7EE7\u7EED\u542F\u52A8", { error, });
@@ -240,8 +243,7 @@ function RootInner({ services, platform, initialWorkspaceAbsPath, unavailableWor
                 if (!disposed) {
                     setProviderFamilyDomainMigrationComplete(true);
                     try {
-                        await refreshAppSettings();
-                        await refreshProviderState();
+                        await Promise.all([refreshAppSettings(), refreshProviderState()]);
                     }
                     catch (refreshError) {
                         logger.warn("[Root] provider family domain \u8FC1\u79FB\u540E\u5237\u65B0\u72B6\u6001\u5931\u8D25", { error: refreshError, });
@@ -252,7 +254,7 @@ function RootInner({ services, platform, initialWorkspaceAbsPath, unavailableWor
         return () => {
             disposed = true;
         };
-    }, [refreshAppSettings, refreshProviderState, services]);
+    }, [isRemoteMirror, refreshAppSettings, refreshProviderState, services]);
     const shouldPreferDirectoryBrowser = Boolean(preferDirectoryBrowser);
     const supportsEmbeddedBrowser = explicitSupportsEmbeddedBrowser ?? Boolean(isDesktop);
     const isResolvingStartupAuthState = isRestoringOAuthSession;
@@ -261,7 +263,7 @@ function RootInner({ services, platform, initialWorkspaceAbsPath, unavailableWor
         providerFamilyDomainMigrationComplete,
         modelSelectionViewHydrated: rootProviderAvailability.hydrated || rootModelSelectionRead.state.status === "error",
     });
-    const providerAvailabilityLoginEntryGuardEnabled = shouldEnableProviderAvailabilityLoginEntryGuard();
+    const providerAvailabilityLoginEntryGuardEnabled = !isRemoteMirror && shouldEnableProviderAvailabilityLoginEntryGuard();
     const { startupCheckCompleted: providerAvailabilityStartupCheckCompleted } = useProviderAvailabilityLoginEntryGuard({
         enabled: providerAvailabilityLoginEntryGuardEnabled,
         user,
@@ -284,9 +286,9 @@ function RootInner({ services, platform, initialWorkspaceAbsPath, unavailableWor
     });
     const isResolvingProviderStartupState = shouldResolveProviderStartupState({ providerStartupSyncPending, providerAvailabilityStartupCheckCompleted, });
     const isStartupProviderLoginEntryOpen = welcomeScreenOpenReason === "startup-provider-required";
-    const canRestoreWorkspaceSession = !isResolvingStartupAuthState &&
+    const canRestoreWorkspaceSession = isRemoteMirror || (!isResolvingStartupAuthState &&
         !isResolvingProviderStartupState &&
-        !isStartupProviderLoginEntryOpen;
+        !isStartupProviderLoginEntryOpen);
     useEffect(() => {
         registerBaseWorkspaceServices(services);
     }, [services]);
@@ -487,12 +489,13 @@ function RootInner({ services, platform, initialWorkspaceAbsPath, unavailableWor
     useDesktopNativeThemeSync({ enabled: hasEnteredNativeThemeSyncSurface, isDesktop, platform, theme, });
     useRemoteWorkspaceTabLifecycle({ tabs, activeWorkspaceTab, platform, onRemoteWorkspaceTabsClosed: handleRemoteWorkspaceTabsClosed, });
     useEffect(() => {
-        if (shouldBlockRootRender({
+        if ((!isRemoteMirror && shouldBlockRootRender({
             isResolvingStartupAuthState,
             isResolvingProviderStartupState,
             isRestoring,
             isBootstrappingInitialWorkspace,
-        }) ||
+        })) ||
+            (isRemoteMirror && isBootstrappingInitialWorkspace) ||
             isStartupProviderLoginEntryOpen ||
             workspaceShellPath ||
             isSettingsTabActive ||
@@ -526,6 +529,7 @@ function RootInner({ services, platform, initialWorkspaceAbsPath, unavailableWor
         allowOpenWorkspace,
         handleSelectConversationWorkspace,
         isBootstrappingInitialWorkspace,
+        isRemoteMirror,
         isResolvingProviderStartupState,
         isResolvingStartupAuthState,
         isRestoring,
@@ -651,10 +655,12 @@ function RootInner({ services, platform, initialWorkspaceAbsPath, unavailableWor
         {!workspaceShellPath ? (isSettingsTabActive ? (<ScopedErrorBoundary scope="settings-page" resetKeys={["settings-root"]} variant="panel" className="h-full">
               <SettingsPage {...settingsLayerProps}/>
             </ScopedErrorBoundary>) : (webStartupFallbackNode)) : (<RootWorkspaceContent workspaceScopedServices={workspaceScopedServices} baseFeedbackService={services.feedbackService} workspaceShellPath={workspaceShellPath} workspaceIdentity={workspaceShellIdentity} workspaceRemoteSessionId={workspaceShellRemoteSessionId} activeWorkspacePath={activeWorkspacePath} isSettingsTabActive={isSettingsTabActive} handleConnectRemote={handleConnectRemote} handleSelectRemoteProject={handleSelectRemoteProject} handleCancelRemoteProject={handleCancelRemoteProject} handleReconnectRemoteWorkspace={handleReconnectRemoteWorkspace} handleCreateTask={handleCreateTask} handleCreateConversationTask={handleCreateConversationTask} handleResolveConversationWorkspace={handleResolveConversationWorkspace} handleOpenWorkspace={handleOpenWorkspace} handleCreateLocalProject={handleCreateLocalProject} handleRemoveLocalProject={handleRemoveLocalProject} localProjects={appSettings?.localProjects ?? []} handleOpenRemoteWorkspace={allowRemoteWorkspace ? handleOpenRemoteConnection : undefined} handleCreateScratchWorkspace={handleCreateScratchWorkspace} remoteConnectionInProgress={remoteConnectionInProgress} remoteWorkspaceSessions={remoteWorkspaceSessions} allowRemoteWorkspace={allowRemoteWorkspace} handleBackFromSettings={handleBackFromSettings} handleLogout={user ? handleLogout : undefined} onLogin={!user ? handleOpenLoginEntry : undefined} user={user} reconnectingRemoteWorkspaceKeys={reconnectingRemoteWorkspaceKeys} remoteWorkspaceErrorByWorkspaceKey={remoteWorkspaceErrorByWorkspaceKey} reconnectingRemoteWorkspaceLogsByWorkspaceKey={reconnectingRemoteWorkspaceLogsByWorkspaceKey} remoteConnectionLogs={remoteConnectionLogs} allowOpenWorkspace={allowOpenWorkspace} isDesktop={isDesktop} isMacDesktop={isMacDesktop} isWindowsDesktop={isWindowsDesktop} supportsEmbeddedBrowser={supportsEmbeddedBrowser}/>)}
-        <ScopedErrorBoundary scope="onboarding-dialog" resetKeys={[workspaceShellIdentity?.trim() || workspaceShellPath]} variant="silent">
-          <OnboardingDialog workspacePath={workspaceShellPath || undefined} workspaceIdentity={workspaceShellIdentity} isDesktop={isDesktop}/>
-        </ScopedErrorBoundary>
-        <GitBackupWelcomeDialog workspacePath={workspaceShellPath} workspaceIdentity={workspaceShellIdentity} remoteSessionId={workspaceShellRemoteSessionId} remoteTarget={workspaceShellRemoteTarget} allowLegacyMigration onOpenSettings={handleOpenGitBackupSettings}/>
+        {!isRemoteMirror ? (<>
+          <ScopedErrorBoundary scope="onboarding-dialog" resetKeys={[workspaceShellIdentity?.trim() || workspaceShellPath]} variant="silent">
+            <OnboardingDialog workspacePath={workspaceShellPath || undefined} workspaceIdentity={workspaceShellIdentity} isDesktop={isDesktop}/>
+          </ScopedErrorBoundary>
+          <GitBackupWelcomeDialog workspacePath={workspaceShellPath} workspaceIdentity={workspaceShellIdentity} remoteSessionId={workspaceShellRemoteSessionId} remoteTarget={workspaceShellRemoteTarget} allowLegacyMigration onOpenSettings={handleOpenGitBackupSettings}/>
+        </>) : null}
       </OccupationOnboarding>
     </RootShell>);
 }

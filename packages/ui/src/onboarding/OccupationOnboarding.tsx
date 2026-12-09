@@ -167,6 +167,9 @@ export function OccupationOnboarding({ children, showWindowControls = false, sho
             return;
         applyLatestEntry();
     }, [latestEntry]);
+    const isRemoteMirrorPath = typeof window !== "undefined" && window.location.pathname.startsWith("/p/");
+    if (isRemoteMirrorPath)
+        return <>{children}</>;
     if (!settings)
         return showChildrenWhileLoading ? <>{children}</> : null;
     if (!requested && needsOnboarding === null && !settings.onboardingOccupation) {

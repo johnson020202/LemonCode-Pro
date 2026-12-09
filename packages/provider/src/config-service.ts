@@ -1,5 +1,5 @@
 import type { ModelConfigRules, ModelId, ProviderConfig, ProviderId, ProviderTemplateId, ProviderConfigRule, ProviderTemplateLocale } from "./config/index.js";
-import { ApiKeyAccessConfig, ModelConfig, ProviderConfigMap, ProviderConfig as ProviderConfigValue, ProviderTemplateMap, resolveProviderTemplateName } from "./config/index.js";
+import { ApiKeyAccessConfig, ModelConfig, ProviderApiConfig, ProviderConfigMap, ProviderConfig as ProviderConfigValue, ProviderTemplateMap, resolveProviderTemplateName } from "./config/index.js";
 import { resolveOwnedOrder } from "./owned-order.js";
 import type { ModelSelection } from "@lcode/shared/model-selection";
 import type { ProviderConfigSnapshot, ProviderSource } from "./sources.js";
@@ -181,6 +181,7 @@ export class ProviderConfigService implements ProviderSource<ProviderConfigSnaps
                 config: new ProviderConfigValue({
                     group: "standard-personal",
                     access: templateId ? undefined : new ApiKeyAccessConfig(),
+                    api: templateId ? undefined : new ProviderApiConfig({ type: "openai-chat-completions" }),
                     personalModelIds: [],
                     modelOrder: [],
                 }).overlay(initial),

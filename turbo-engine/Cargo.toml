@@ -1,6 +1,6 @@
 [package]
 name = "lemoncode-turbo"
-version = "6.2.0"
+version = "6.4.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "LemonCode Pro Native Rust Turbo Engine: Trigram+SIMD Search, Cross-Platform POSIX/ConPTY Terminal (incl. Android), and LemonSync v2 Zero-Drop QR Sync Gateway"
@@ -23,6 +23,8 @@ panic = "abort"
 [dependencies]
 tokio = { version = "1.43", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "process", "fs", "signal"] }
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "0.26"
 axum = { version = "0.8", features = ["ws", "json", "macros"] }
 tower-http = { version = "0.6", features = ["cors"] }
 futures-util = "0.3"

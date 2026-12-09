@@ -667,6 +667,9 @@ public final class MainActivity extends Activity {
         new Thread(() -> {
             try {
                 AndroidRuntime.startTurboOnly(this);
+                // 静默预解包静态 Web 前端 (runtime/server/www)，不启动 Node (0MB Node 内存占用)，
+                // 确保首次扫码远控时直接从手机闪存 0.2ms 命中本地静态资源，彻底消除首次扫码解包等待！
+                AndroidRuntime.prepare(this);
             } catch (Exception exception) {
                 android.util.Log.w("LemonCodeRuntime", "turbo warmup deferred", exception);
             }

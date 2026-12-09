@@ -1,4 +1,4 @@
-type WebThemeSeed = "light" | "dark" | "zai-light" | "zai-dark" | "sepia-light" | "midnight-blue" | "forest-dark" | "system";
+type WebThemeSeed = "light" | "dark" | "zai-light" | "zai-dark" | "sepia-light" | "midnight-blue" | "forest-dark" | "cyberpunk-neon" | "claude-warm" | "codex-terminal" | "system";
 export const WEB_DEFAULT_THEME: WebThemeSeed = "zai-dark";
 function isWebThemeSeed(value: unknown): value is WebThemeSeed {
     return (value === "light" ||
@@ -8,6 +8,9 @@ function isWebThemeSeed(value: unknown): value is WebThemeSeed {
         value === "sepia-light" ||
         value === "midnight-blue" ||
         value === "forest-dark" ||
+        value === "cyberpunk-neon" ||
+        value === "claude-warm" ||
+        value === "codex-terminal" ||
         value === "system");
 }
 function normalizeWebThemeSeed(theme: WebThemeSeed): WebThemeSeed {

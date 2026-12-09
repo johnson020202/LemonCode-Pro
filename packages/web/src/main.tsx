@@ -97,6 +97,9 @@ function resolveWebThemePreference(defaultTheme: Theme = WEB_DEFAULT_THEME): The
         "sepia-light": "light",
         "midnight-blue": "dark",
         "forest-dark": "dark",
+        "cyberpunk-neon": "dark",
+        "claude-warm": "light",
+        "codex-terminal": "dark",
     } as const;
     type BootstrapAppliedTheme = keyof typeof BOOTSTRAP_THEME_BASES;
     const saved = resolveWebThemePreference(isConversationSharePath(window.location.pathname) ? "zai-light" : undefined);
@@ -563,7 +566,24 @@ function buildAppShellElement(services: WebServices, bootstrap: Pick<WebBootstra
     </AppErrorBoundary>);
 }
 function MobilePairingGate({ route }: { route: PairingDeepLinkRoute; }) {
-    return (<MirrorSessionGate route={route} renderWorkspace={(services, navigationStorageKey) => buildAppShellElement(services, {}, navigationStorageKey)}/>);
+    return (<MirrorSessionGate route={route} renderWorkspace={(services, navigationStorageKey) => {
+            let hasSavedMirrorTabs = false;
+            try {
+                const raw = navigationStorageKey ? window.localStorage?.getItem(navigationStorageKey) : null;
+                if (raw) {
+                    const parsed = JSON.parse(raw) as { tabs?: unknown[] };
+                    hasSavedMirrorTabs = Array.isArray(parsed?.tabs) && parsed.tabs.length > 0;
+                }
+            }
+            catch {
+            }
+            const hintedWorkspace = !hasSavedMirrorTabs && typeof window !== "undefined"
+                ? ((window as Window & { __lcodeMirrorDefaultWorkspacePath?: string }).__lcodeMirrorDefaultWorkspacePath ||
+                    window.localStorage?.getItem("lcode:mirror-default-workspace") ||
+                    undefined)
+                : undefined;
+            return buildAppShellElement(services, hintedWorkspace ? { initialWorkspaceAbsPath: hintedWorkspace } : {}, navigationStorageKey);
+        }}/>);
 }
 function installLocalWebSocketAutoReconnect(wsUrl: string, onReconnectReady: (nextSocket: WebSocket, bindClose: (closeHandler: () => void) => void) => void): { onInitialClose: () => void; } {
     const BACKOFF_MS = [250, 500, 1000, 2000] as const;

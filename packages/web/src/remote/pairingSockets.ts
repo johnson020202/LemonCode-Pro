@@ -2,7 +2,9 @@ import { connectViaExistingWebSocket, connectViaWebSocket } from "@lcode/client"
 import { describePairingClose, parsePairingControlFrame, type PairingFailureKey } from "./pairingFrames.js";
 import { loadStoredPairingCredential } from "./pairingCredentialStore.js";
 
-const DEFAULT_WAN_WS_ORIGIN = "wss://sync.doneapp.tech";
+const DEFAULT_WAN_WS_ORIGIN = "wss://cn-sync.doneapp.tech";
+const FALLBACK_GLOBAL_WS_ORIGIN = "wss://sync.doneapp.tech";
+const DEFAULT_ALIYUN_BGP_RELAY = "https://47.114.52.5:3478";
 const ANDROID_LOCAL_TURBO_WAN_PROXY = "ws://127.0.0.1:31237/turbo/wan";
 const lastRxSeqByRoom = new Map<string, number>();
 const sessionKeyByRoom = new Map<string, string>();
@@ -47,7 +49,23 @@ function getCandidateWsOrigins(): string[] {
           if (!list.includes(cand)) list.push(cand);
         }
       }
+      const wanParam = params.get("wan")?.trim();
+      if (wanParam) {
+        const wanWs = wanParam
+          .replace(/^https:\/\//i, "wss://")
+          .replace(/^http:\/\//i, "ws://")
+          .replace(/\/+$/, "");
+        if ((wanWs.startsWith("wss://") || wanWs.startsWith("ws://")) && !list.includes(wanWs)) {
+          list.push(wanWs);
+        }
+      }
     } catch {}
+    if (!list.includes(DEFAULT_WAN_WS_ORIGIN)) {
+      list.push(DEFAULT_WAN_WS_ORIGIN);
+    }
+    if (!list.includes(FALLBACK_GLOBAL_WS_ORIGIN)) {
+      list.push(FALLBACK_GLOBAL_WS_ORIGIN);
+    }
   }
   // On HTTP LAN pages, upward TLS (`wss://`) & loopback (`127.0.0.1`) are permitted by Mixed-Content policy,
   // enabling seamless 0-drop roaming from Home Wi-Fi -> 5G Cellular without reloading the page!
@@ -80,6 +98,9 @@ function getCandidateWsOrigins(): string[] {
     } catch {}
     if (!list.includes(DEFAULT_WAN_WS_ORIGIN)) {
       list.push(DEFAULT_WAN_WS_ORIGIN);
+    }
+    if (!list.includes(FALLBACK_GLOBAL_WS_ORIGIN)) {
+      list.push(FALLBACK_GLOBAL_WS_ORIGIN);
     }
   }
   return list;
@@ -117,7 +138,19 @@ function extractRoomIdFromWsUrl(wsUrl: string): string {
 function resolveAdaptiveWsUrl(roomId: string, pathWithQuery: string): string {
   const candidates = getCandidateWsOrigins();
   const idx = (preferredWsOriginIndex.get(roomId) ?? 0) % candidates.length;
-  return `${candidates[idx]}${pathWithQuery}`;
+  const base = candidates[idx];
+  if (base === ANDROID_LOCAL_TURBO_WAN_PROXY && typeof window !== "undefined") {
+    let chosenRelay = DEFAULT_ALIYUN_BGP_RELAY;
+    try {
+      const relayParam = new URLSearchParams(window.location.search).get("relay")?.trim();
+      if (relayParam && (relayParam.startsWith("https://") || relayParam.startsWith("wss://"))) {
+        chosenRelay = relayParam;
+      }
+    } catch {}
+    const sep = pathWithQuery.includes("?") ? "&" : "?";
+    return `${base}${pathWithQuery}${sep}relay=${encodeURIComponent(chosenRelay)}`;
+  }
+  return `${base}${pathWithQuery}`;
 }
 export function buildPairingSocketUrl(roomId: string, capability: string): string {
   return resolveAdaptiveWsUrl(
@@ -381,6 +414,15 @@ export function connectBridgedDataSocket(
           lastRxSeqByRoom.set(roomId, frame.seq);
         } else if (frame?.type === "bridge.open" && !bridgeOpened) {
           bridgeOpened = true;
+          if (typeof frame.defaultWorkspacePath === "string" && frame.defaultWorkspacePath.trim()) {
+            const wsPath = frame.defaultWorkspacePath.trim();
+            if (typeof window !== "undefined") {
+              (window as Window & { __lcodeMirrorDefaultWorkspacePath?: string }).__lcodeMirrorDefaultWorkspacePath = wsPath;
+              try {
+                window.localStorage?.setItem("lcode:mirror-default-workspace", wsPath);
+              } catch {}
+            }
+          }
           const resumed = frame.resumed === true && existingServices !== undefined && typeof existingServices.resumeSocketSeamless === "function";
           if (!resumed) {
             lastRxSeqByRoom.set(roomId, 0);

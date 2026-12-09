@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback } from "react";
-export type Theme = "light" | "dark" | "zai-light" | "zai-dark" | "sepia-light" | "midnight-blue" | "forest-dark" | "system";
+export type Theme = "light" | "dark" | "zai-light" | "zai-dark" | "sepia-light" | "midnight-blue" | "forest-dark" | "cyberpunk-neon" | "claude-warm" | "codex-terminal" | "system";
 export type ResolvedTheme = "light" | "dark";
 export type ThemeBase = "light" | "dark" | "dynamic";
 export interface ThemeOption {
@@ -46,6 +46,24 @@ export const THEME_OPTIONS: readonly ThemeOption[] = [
         base: "dark",
         labelKey: "settings.themeMode.forest-dark",
         swatch: { bg: "#101812", fg: "#d9e2d9", primary: "#7fbf8e" },
+    },
+    {
+        id: "cyberpunk-neon",
+        base: "dark",
+        labelKey: "settings.themeMode.cyberpunk-neon",
+        swatch: { bg: "#070913", fg: "#e8f7ff", primary: "#00f0ff" },
+    },
+    {
+        id: "claude-warm",
+        base: "light",
+        labelKey: "settings.themeMode.claude-warm",
+        swatch: { bg: "#faf9f5", fg: "#141413", primary: "#d97757" },
+    },
+    {
+        id: "codex-terminal",
+        base: "dark",
+        labelKey: "settings.themeMode.codex-terminal",
+        swatch: { bg: "#0d1117", fg: "#e6edf3", primary: "#10a37f" },
     },
 ];
 function getSystemTheme(): ResolvedTheme {
@@ -96,7 +114,7 @@ function syncBrowserThemeSurface(resolved: ResolvedTheme) {
         setThemeMetaContent("theme-color", background);
     }
 }
-const APPLIED_THEME_CLASS_NAMES = [ "theme-zai-light", "theme-zai-dark", "theme-sepia-light", "theme-midnight-blue", "theme-forest-dark", ] as const;
+const APPLIED_THEME_CLASS_NAMES = [ "theme-zai-light", "theme-zai-dark", "theme-sepia-light", "theme-midnight-blue", "theme-forest-dark", "theme-cyberpunk-neon", "theme-claude-warm", "theme-codex-terminal", ] as const;
 export function applyTheme(theme: Theme) {
     const resolved = resolveTheme(theme);
     const appliedTheme = theme === "system"

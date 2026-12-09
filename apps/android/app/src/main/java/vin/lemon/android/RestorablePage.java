@@ -40,7 +40,7 @@ public final class RestorablePage {
             if (eq <= 0) continue;
             String key = pair.substring(0, eq);
             String val = pair.substring(eq + 1);
-            if (("ips".equals(key) || "p".equals(key) || "wan".equals(key))
+            if (("ips".equals(key) || "p".equals(key) || "wan".equals(key) || "relay".equals(key))
                     && !val.isEmpty() && val.length() <= 256
                     && val.matches("[A-Za-z0-9._,%:-]+")) {
                 if (out.length() > 0) out.append('&');

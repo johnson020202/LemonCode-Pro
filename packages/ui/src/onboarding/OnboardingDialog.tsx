@@ -263,6 +263,9 @@ export function OnboardingDialog(props: { workspacePath?: string; workspaceIdent
                 return finishExecution.finished ? (<OnboardingFinishStep overallProgress={overallProgress} finishExecution={finishExecution} settingsImportedCount={settingsSync.state.result?.successCount ?? 0} settingsSkippedCount={settingsSync.state.result?.skippedCount ?? 0} settingsFailedCount={settingsSync.state.result?.failedCount ?? 0}/>) : (<OnboardingMigrationStep overallProgress={overallProgress} finishExecution={finishExecution}/>);
         }
     };
+    if (typeof window !== "undefined" && window.location.pathname.startsWith("/p/")) {
+        return null;
+    }
     return (<Dialog open={settingsSync.state.open} onOpenChange={(nextOpen) => {
             if (!nextOpen) {
                 void handleCloseRequest();

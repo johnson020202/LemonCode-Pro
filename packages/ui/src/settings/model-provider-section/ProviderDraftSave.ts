@@ -54,7 +54,7 @@ export function resolvePendingProviderDraftSave({ provider, draft, readOnlyEndpo
     const label = draft.nameValue.trim();
     const baseURL = normalizeConfiguredBaseUrl(draft.baseUrlValue);
     const labelChanged = nameConfirmed && label !== getProviderFormLabel(provider);
-    const typeChanged = !readOnlyEndpoints && draft.apiFormat !== (provider.config.api?.type ?? "anthropic-messages");
+    const typeChanged = !readOnlyEndpoints && draft.apiFormat !== (provider.config.api?.type ?? "openai-chat-completions");
     const urlChanged = !readOnlyEndpoints && baseURL !== (provider.config.api?.baseUrl ?? "");
     const keyChanged = isApiKeyAccess(provider.config.access) &&
         draft.apiKeyValue !== (provider.config.access.apiKey ?? "");

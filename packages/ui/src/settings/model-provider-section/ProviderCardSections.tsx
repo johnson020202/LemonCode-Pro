@@ -106,7 +106,7 @@ export function ProviderConnectionSection({ provider, readOnly, apiFormat, baseU
     const { intl } = useLCodeIntl();
     const showApiFormat = shouldShowProviderApiFormat(provider);
     const readOnlyBaseUrl = provider.config.api?.baseUrl ?? "";
-    const resolvedApiFormat = provider.config.api?.type ?? "anthropic-messages";
+    const resolvedApiFormat = provider.config.api?.type ?? "openai-chat-completions";
     const renderReadOnlyField = (label: string, value: string) => (<div>
       <label className="mb-1 block text-ui-base text-foreground-subtle">{label}</label>
       <div className="flex min-h-8 items-center gap-2 rounded-lg border border-input-border bg-input px-3 py-1.5 text-ui-base text-foreground">

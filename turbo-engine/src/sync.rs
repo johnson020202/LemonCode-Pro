@@ -3,7 +3,10 @@
 
 #![allow(non_snake_case)]
 use anyhow::{anyhow, Result};
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use base64::{
+    engine::general_purpose::{STANDARD as B64_STANDARD, URL_SAFE_NO_PAD},
+    Engine,
+};
 use bytes::Bytes;
 use dashmap::DashMap;
 use parking_lot::{Mutex, RwLock};
@@ -19,12 +22,39 @@ use once_cell::sync::Lazy;
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio_tungstenite::{
-    client_async_tls_with_config, connect_async, tungstenite::http::Response as WsHttpResponse,
-    MaybeTlsStream, WebSocketStream,
+    client_async_tls_with_config, connect_async_tls_with_config,
+    tungstenite::http::Response as WsHttpResponse, Connector, MaybeTlsStream, WebSocketStream,
 };
 use url::Url;
 
-static DOH_CACHE: Lazy<DashMap<String, IpAddr>> = Lazy::new(DashMap::new);
+static TURBO_TLS_CONNECTOR: Lazy<Connector> = Lazy::new(|| {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mut root_store =
+        rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let ca_pem = include_str!("aliyun_relay_ca.pem");
+    let b64: String = ca_pem
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .map(|l| l.trim())
+        .collect();
+    if let Ok(der) = B64_STANDARD.decode(b64) {
+        let _ = root_store.add(rustls::pki_types::CertificateDer::from(der));
+    }
+    let cfg = rustls::ClientConfig::builder()
+        .with_root_certificates(root_store)
+        .with_no_client_auth();
+    Connector::Rustls(Arc::new(cfg))
+});
+
+static DOH_CACHE: Lazy<DashMap<String, IpAddr>> = Lazy::new(|| {
+    let m = DashMap::new();
+    // Pre-seed Aliyun Hangzhou domestic BGP relay IP for 0ms zero-DNS cold-start 5G connect!
+    m.insert(
+        "47.114.52.5".to_string(),
+        IpAddr::V4(Ipv4Addr::new(47, 114, 52, 5)),
+    );
+    m
+});
 
 /// Resolves a hostname via encrypted Alibaba Cloud DNS-over-HTTPS (`https://223.5.5.5/resolve`)
 /// with Cloudflare Anycast fallback when local ISP UDP DNS (`8.8.8.8:53`) is poisoned or NXDOMAIN-cached.
@@ -78,17 +108,40 @@ pub async fn connect_ws_smart(
                 let port = parsed
                     .port_or_known_default()
                     .unwrap_or(if parsed.scheme() == "wss" { 443 } else { 80 });
-                if let Ok(tcp) = TcpStream::connect(SocketAddr::new(cached_ip, port)).await {
+                if let Ok(Ok(tcp)) = tokio::time::timeout(
+                    Duration::from_millis(1500),
+                    TcpStream::connect(SocketAddr::new(cached_ip, port)),
+                )
+                .await
+                {
                     let _ = tcp.set_nodelay(true);
-                    if let Ok(pair) = client_async_tls_with_config(ws_url, tcp, None, None).await {
+                    if let Ok(Ok(pair)) = tokio::time::timeout(
+                        Duration::from_millis(2000),
+                        client_async_tls_with_config(
+                            ws_url,
+                            tcp,
+                            None,
+                            Some(TURBO_TLS_CONNECTOR.clone()),
+                        ),
+                    )
+                    .await
+                    {
                         return Ok(pair);
                     }
+                }
+                if host.parse::<IpAddr>().is_err() {
+                    DOH_CACHE.remove(host);
                 }
             }
         }
     }
 
-    if let Ok(Ok(pair)) = tokio::time::timeout(Duration::from_millis(1800), connect_async(ws_url)).await {
+    if let Ok(Ok(pair)) = tokio::time::timeout(
+        Duration::from_millis(1800),
+        connect_async_tls_with_config(ws_url, None, true, Some(TURBO_TLS_CONNECTOR.clone())),
+    )
+    .await
+    {
         return Ok(pair);
     }
 
@@ -104,13 +157,16 @@ pub async fn connect_ws_smart(
         .ok_or_else(|| anyhow!("Cannot resolve host {}", host))?;
     let tcp = TcpStream::connect(SocketAddr::new(ip, port)).await?;
     let _ = tcp.set_nodelay(true);
-    let pair = client_async_tls_with_config(ws_url, tcp, None, None).await?;
+    let pair =
+        client_async_tls_with_config(ws_url, tcp, None, Some(TURBO_TLS_CONNECTOR.clone())).await?;
     Ok(pair)
 }
 
 pub const RING_CAPACITY: usize = 4096;
 pub const UDP_BEACON_PORT: u16 = 31238;
-pub const DEFAULT_CLOUD_RELAY_URL: &str = "https://sync.doneapp.tech";
+pub const DEFAULT_CLOUD_RELAY_URL: &str = "https://47.114.52.5:3478";
+pub const BRANDED_QR_ORIGIN: &str = "https://cn-sync.doneapp.tech";
+pub const FALLBACK_GLOBAL_RELAY_URL: &str = "https://cn-sync.doneapp.tech";
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -468,10 +524,19 @@ impl SyncHub {
         let ips = enumerate_lan_ips();
         let ips_csv = ips.join(",");
         let base = self.primary_origin();
-        format!(
-            "{}/p/{}?ips={}&p={}#c={}",
-            base, room_id, ips_csv, self.gateway_port, capability
-        )
+        if base == DEFAULT_CLOUD_RELAY_URL {
+            let encoded_relay: String =
+                url::form_urlencoded::byte_serialize(DEFAULT_CLOUD_RELAY_URL.as_bytes()).collect();
+            format!(
+                "{}/p/{}?ips={}&p={}&relay={}#c={}",
+                BRANDED_QR_ORIGIN, room_id, ips_csv, self.gateway_port, encoded_relay, capability
+            )
+        } else {
+            format!(
+                "{}/p/{}?ips={}&p={}#c={}",
+                base, room_id, ips_csv, self.gateway_port, capability
+            )
+        }
     }
 
     pub fn compute_state_push(&self) -> Option<RemotePairingStatePush> {
@@ -670,6 +735,7 @@ pub async fn race_qr_url(raw_qr_url: &str) -> Result<HappyEyeballsWinner> {
     let mut port = parsed.port_or_known_default().unwrap_or(31230);
     let mut ips: Vec<String> = Vec::new();
     let mut wan_hint: Option<String> = None;
+    let mut relay_hint: Option<String> = None;
     for (k, v) in parsed.query_pairs() {
         if k == "p" {
             if let Ok(pv) = v.parse::<u16>() {
@@ -687,11 +753,16 @@ pub async fn race_qr_url(raw_qr_url: &str) -> Result<HappyEyeballsWinner> {
             if s.starts_with("https://") {
                 wan_hint = Some(s);
             }
+        } else if k == "relay" {
+            let s = v.trim().trim_end_matches('/').to_string();
+            if s.starts_with("https://") {
+                relay_hint = Some(s);
+            }
         }
     }
 
     let mut candidates: Vec<(String, &'static str)> = Vec::new();
-    // Always prioritize USB adb-reverse loopback (`127.0.0.1`) + physical Wi-Fi LAN (`192.168.*` / `10.*`)!
+    // 1. Always prioritize USB adb-reverse loopback (`127.0.0.1`) + physical Wi-Fi LAN (`192.168.*` / `10.*`) (<2ms)!
     candidates.push((format!("http://127.0.0.1:{}", port), "usb_loopback"));
     for ip in &ips {
         if ip == "127.0.0.1" || ip.starts_with("172.19.") || ip.starts_with("198.18.") {
@@ -702,6 +773,14 @@ pub async fn race_qr_url(raw_qr_url: &str) -> Result<HappyEyeballsWinner> {
             candidates.push((origin, "lan_direct"));
         }
     }
+    // 2. Aliyun Hangzhou Domestic BGP TLS 1.3 Relay (`https://47.114.52.5:3478`, ~38ms China 5G RTT, IP-SAN CA-verified!)
+    let domestic_relay = relay_hint
+        .clone()
+        .unwrap_or_else(|| DEFAULT_CLOUD_RELAY_URL.to_string());
+    if !candidates.iter().any(|(o, _)| o == &domestic_relay) {
+        candidates.push((domestic_relay.clone(), "aliyun_bgp"));
+    }
+    // 3. Branded Global HTTPS Relay (`https://cn-sync.doneapp.tech` / `https://sync.doneapp.tech`)
     let primary_host = parsed.host_str().unwrap_or("127.0.0.1");
     if !primary_host.starts_with("172.19.") && !primary_host.starts_with("198.18.") {
         let primary_origin = format!(
@@ -715,7 +794,7 @@ pub async fn race_qr_url(raw_qr_url: &str) -> Result<HappyEyeballsWinner> {
         );
         if !candidates.iter().any(|(o, _)| o == &primary_origin) {
             let kind = if parsed.scheme() == "https" {
-                "cloud_relay"
+                "cloud_relay_fallback"
             } else {
                 "lan_direct"
             };
@@ -724,7 +803,7 @@ pub async fn race_qr_url(raw_qr_url: &str) -> Result<HappyEyeballsWinner> {
     }
     if let Some(ref wan_url) = wan_hint {
         if !candidates.iter().any(|(o, _)| o == wan_url) {
-            candidates.push((wan_url.clone(), "cloud_relay"));
+            candidates.push((wan_url.clone(), "cloud_relay_fallback"));
         }
     }
 
@@ -741,11 +820,19 @@ pub async fn race_qr_url(raw_qr_url: &str) -> Result<HappyEyeballsWinner> {
         let c = client.clone();
         let tx = tx.clone();
         tokio::spawn(async move {
-            if transport == "cloud_relay" && idx > 0 {
-                // Give ultra-fast USB/LAN (<5ms) a 35ms head-start; on 5G cellular, cloud_relay wins immediately at ~60ms!
-                tokio::time::sleep(Duration::from_millis(35)).await;
+            if (transport == "aliyun_bgp" || transport == "cloud_relay") && idx > 0 {
+                // Give ultra-fast USB/LAN (<3ms) a 25ms head-start; on 5G cellular, Aliyun Hangzhou BGP wins in ~65ms!
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            } else if transport == "cloud_relay_fallback" {
+                // Give primary Aliyun Hangzhou BGP (~38ms RTT) a 220ms lead over overseas Cloudflare fallback!
+                tokio::time::sleep(Duration::from_millis(220)).await;
             }
-            // Verify REAL end-to-end WebSocket upgrade capability first (<2ms on USB/LAN, immune to TUN HTTP proxies!)
+            let normalized_transport = if transport == "cloud_relay_fallback" {
+                "cloud_relay"
+            } else {
+                transport
+            };
+            // Verify REAL end-to-end WebSocket upgrade capability first (<2ms on USB/LAN, ~45ms on Aliyun Hangzhou BGP!)
             let ws_probe = format!(
                 "{}/turbo/pairing/state-ws",
                 origin
@@ -753,20 +840,20 @@ pub async fn race_qr_url(raw_qr_url: &str) -> Result<HappyEyeballsWinner> {
                     .replacen("http://", "ws://", 1)
             );
             if let Ok(Ok((mut ws_conn, _))) = tokio::time::timeout(
-                Duration::from_millis(2600),
+                Duration::from_millis(2400),
                 connect_ws_smart(&ws_probe),
             )
             .await
             {
                 let _ = futures_util::SinkExt::close(&mut ws_conn).await;
-                let _ = tx.send((origin, transport.to_string())).await;
+                let _ = tx.send((origin, normalized_transport.to_string())).await;
                 return;
             }
             // Fallback probe for standard Cloudflare Worker `/p/...` relay
-            if transport == "cloud_relay" {
+            if normalized_transport == "cloud_relay" {
                 if let Ok(resp) = c.get(&origin).send().await {
                     if resp.status().as_u16() < 500 {
-                        let _ = tx.send((origin, transport.to_string())).await;
+                        let _ = tx.send((origin, normalized_transport.to_string())).await;
                     }
                 }
             }
@@ -798,12 +885,43 @@ pub async fn race_qr_url(raw_qr_url: &str) -> Result<HappyEyeballsWinner> {
                 url::form_urlencoded::byte_serialize(wan_origin.as_bytes()).collect();
             query_parts.push(format!("wan={}", encoded_wan));
         }
+        let chosen_relay = if transport == "aliyun_bgp" {
+            Some(winner.clone())
+        } else if transport == "cloud_relay" {
+            Some(winner.clone())
+        } else {
+            relay_hint.clone()
+        };
+        if let Some(ref r_url) = chosen_relay {
+            let encoded_relay: String =
+                url::form_urlencoded::byte_serialize(r_url.as_bytes()).collect();
+            query_parts.push(format!("relay={}", encoded_relay));
+        }
         let query_suffix = if query_parts.is_empty() {
             String::new()
         } else {
             format!("?{}", query_parts.join("&"))
         };
-        let target_url = format!("{}{}{}{}", winner, path, query_suffix, fragment);
+        // When Aliyun BGP (`https://47.114.52.5:3478`) wins on Android, keep the branded HTTPS page origin
+        // (`https://cn-sync.doneapp.tech`) so WebView serves static assets in 0.3ms from local flash while
+        // `ws://127.0.0.1:31237/turbo/wan` tunnels WebSockets via CA-verified TLS 1.3 directly to `47.114.52.5:3478`!
+        let page_origin = if transport == "aliyun_bgp" {
+            if parsed.scheme() == "https" && primary_host != "47.114.52.5" {
+                format!(
+                    "https://{}{}",
+                    primary_host,
+                    parsed
+                        .port()
+                        .map(|p| format!(":{}", p))
+                        .unwrap_or_default()
+                )
+            } else {
+                BRANDED_QR_ORIGIN.to_string()
+            }
+        } else {
+            winner.clone()
+        };
+        let target_url = format!("{}{}{}{}", page_origin, path, query_suffix, fragment);
         let fallback_origins = all_origins.into_iter().filter(|o| o != &winner).collect();
         return Ok(HappyEyeballsWinner {
             winningOrigin: winner,

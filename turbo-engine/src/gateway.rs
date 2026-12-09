@@ -149,15 +149,44 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
+fn resolve_default_conversation_workspace_dir() -> Option<String> {
+    let base = std::env::var("LCODE_DATA_BASE_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::var("ZCODE_DATA_BASE_DIR")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .or_else(|| {
+            std::env::var("USERPROFILE")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })?;
+    let dir = PathBuf::from(base.trim())
+        .join(".lcode")
+        .join("workspace")
+        .join("default");
+    let _ = std::fs::create_dir_all(&dir);
+    let canonical = std::fs::canonicalize(&dir).unwrap_or(dir);
+    Some(canonical.to_string_lossy().to_string())
+}
+
 async fn handle_health(State(st): State<Arc<TurboState>>) -> Json<Value> {
     Json(json!({
         "ok": true,
         "engine": "lemoncode-turbo",
-        "version": "6.2.0",
+        "version": "6.4.0",
         "gatewayPort": st.gateway_port,
         "upstreamPort": st.upstream_port,
         "lanIps": enumerate_lan_ips(),
         "cloudRelayUrl": st.sync.cloud_relay_origin(),
+        "fallbackRelayUrl": crate::sync::FALLBACK_GLOBAL_RELAY_URL,
         "cloudTunnelOnline": st.sync.cloud_tunnel_online.load(Ordering::Relaxed),
         "llmChannels": st.llm.channels.read().len(),
     }))
@@ -471,6 +500,7 @@ async fn handle_pairing_set_config(
         let trimmed = url.trim().to_string();
         if trimmed.is_empty()
             || trimmed == "https://code.lemon.vin"
+            || trimmed == "https://sync.doneapp.tech"
             || trimmed == crate::sync::DEFAULT_CLOUD_RELAY_URL
         {
             *st.sync.custom_worker_url.write() = None;
@@ -804,8 +834,9 @@ async fn run_wan_ws_accelerator(
         .into_owned()
         .collect();
     let relay_http = params
-        .get("wan")
+        .get("relay")
         .cloned()
+        .or_else(|| params.get("wan").cloned())
         .or_else(|| st.sync.cloud_relay_origin())
         .unwrap_or_else(|| crate::sync::DEFAULT_CLOUD_RELAY_URL.to_string());
     let relay_ws = relay_http
@@ -1001,22 +1032,44 @@ async fn evaluate_pairing_handshake(
 
 impl TurboState {
     pub fn spawn_cloud_relay_daemon(self: Arc<Self>) {
+        // Primary domestic BGP relay (`https://cn-sync.doneapp.tech:3478`, ~40ms China 5G RTT)
+        self.clone().spawn_single_relay_worker(true);
+        // Secondary global Anycast fallback (`https://sync.doneapp.tech`, overseas automatic failover)
+        self.spawn_single_relay_worker(false);
+    }
+
+    fn spawn_single_relay_worker(self: Arc<Self>, is_primary: bool) {
         tokio::spawn(async move {
             let mut change_rx = self.sync.room_change_tx.subscribe();
             loop {
                 let enabled = *self.sync.enabled.read();
                 let room_opt = self.sync.active_room.read().clone();
-                let relay_opt = self.sync.cloud_relay_origin();
+                let relay_opt = if is_primary {
+                    self.sync.cloud_relay_origin()
+                } else {
+                    match self.sync.cloud_relay_origin() {
+                        Some(ref primary)
+                            if primary == crate::sync::DEFAULT_CLOUD_RELAY_URL =>
+                        {
+                            Some(crate::sync::FALLBACK_GLOBAL_RELAY_URL.to_string())
+                        }
+                        _ => None,
+                    }
+                };
 
                 let (Some(room), Some(relay_http)) = (room_opt, relay_opt) else {
-                    self.sync.cloud_tunnel_online.store(false, Ordering::SeqCst);
-                    *self.sync.cloud_ready_room_id.write() = None;
+                    if is_primary {
+                        self.sync.cloud_tunnel_online.store(false, Ordering::SeqCst);
+                        *self.sync.cloud_ready_room_id.write() = None;
+                    }
                     let _ = change_rx.changed().await;
                     continue;
                 };
                 if !enabled {
-                    self.sync.cloud_tunnel_online.store(false, Ordering::SeqCst);
-                    *self.sync.cloud_ready_room_id.write() = None;
+                    if is_primary {
+                        self.sync.cloud_tunnel_online.store(false, Ordering::SeqCst);
+                        *self.sync.cloud_ready_room_id.write() = None;
+                    }
                     let _ = change_rx.changed().await;
                     continue;
                 }
@@ -1031,8 +1084,10 @@ impl TurboState {
 
                 match tokio::time::timeout(Duration::from_secs(8), connect_ws_smart(&ctl_url)).await {
                     Ok(Ok((ws_stream, _))) => {
-                        self.sync.cloud_tunnel_online.store(true, Ordering::SeqCst);
-                        *self.sync.cloud_ready_room_id.write() = Some(room.room_id.clone());
+                        if is_primary {
+                            self.sync.cloud_tunnel_online.store(true, Ordering::SeqCst);
+                            *self.sync.cloud_ready_room_id.write() = Some(room.room_id.clone());
+                        }
                         let (mut sink, mut stream) = ws_stream.split();
                         let mut ping_tick = tokio::time::interval(Duration::from_secs(20));
                         ping_tick.tick().await;
@@ -1078,10 +1133,14 @@ impl TurboState {
                                 }
                             }
                         }
-                        self.sync.cloud_tunnel_online.store(false, Ordering::SeqCst);
+                        if is_primary {
+                            self.sync.cloud_tunnel_online.store(false, Ordering::SeqCst);
+                        }
                     }
                     _ => {
-                        self.sync.cloud_tunnel_online.store(false, Ordering::SeqCst);
+                        if is_primary {
+                            self.sync.cloud_tunnel_online.store(false, Ordering::SeqCst);
+                        }
                         tokio::select! {
                             _ = change_rx.changed() => {}
                             _ = tokio::time::sleep(Duration::from_millis(800)) => {}
@@ -1221,6 +1280,7 @@ async fn run_resumable_tung_bridge(
     let (epoch, mut kill_rx) = session.takeover_epoch();
     let mut up_rx = session.from_upstream_tx.subscribe();
 
+    let default_ws = resolve_default_conversation_workspace_dir();
     let open_frame = json!({
         "type": "bridge.open",
         "proto": 1,
@@ -1228,7 +1288,8 @@ async fn run_resumable_tung_bridge(
         "resumed": resumed,
         "connected": true,
         "epoch": epoch,
-        "transport": "cloud-5g-edge",
+        "transport": "aliyun-cn-5g-bgp",
+        "defaultWorkspacePath": default_ws,
     });
     if mobile_ws
         .send(TungMsg::Text(open_frame.to_string().into()))
@@ -1494,6 +1555,7 @@ async fn run_resumable_mobile_bridge(
     let (epoch, mut kill_rx) = session.takeover_epoch();
     let mut up_rx = session.from_upstream_tx.subscribe();
 
+    let default_ws = resolve_default_conversation_workspace_dir();
     let open_frame = json!({
         "type": "bridge.open",
         "proto": 1,
@@ -1501,6 +1563,7 @@ async fn run_resumable_mobile_bridge(
         "resumed": resumed,
         "connected": true,
         "epoch": epoch,
+        "defaultWorkspacePath": default_ws,
     });
     if mobile_ws
         .send(WsMessage::Text(open_frame.to_string().into()))
@@ -1617,12 +1680,14 @@ async fn run_standard_mobile_bridge(
     };
     let (mut up_sink, mut up_stream) = up_ws.split();
 
+    let default_ws = resolve_default_conversation_workspace_dir();
     let open_frame = json!({
         "type": "bridge.open",
         "proto": 1,
         "deviceId": device_id,
         "resumed": false,
         "connected": true,
+        "defaultWorkspacePath": default_ws,
     });
     if mobile_ws
         .send(WsMessage::Text(open_frame.to_string().into()))
