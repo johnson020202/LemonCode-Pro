@@ -63,7 +63,10 @@ export const Reasoning = memo(({ className, isStreaming = false, autoCollapseKey
     useEffect(() => {
         if (!isStreaming) {
             if (startTimeRef.current !== null) {
-                setDuration(Math.ceil((Date.now() - startTimeRef.current) / MS_IN_S));
+                const elapsedSeconds = Math.floor((Date.now() - startTimeRef.current) / MS_IN_S);
+                if (elapsedSeconds >= 1) {
+                    setDuration(elapsedSeconds);
+                }
             }
             startTimeRef.current = null;
             return;
@@ -78,7 +81,10 @@ export const Reasoning = memo(({ className, isStreaming = false, autoCollapseKey
             if (startTimeRef.current === null) {
                 return;
             }
-            setDuration(Math.max(1, Math.ceil((Date.now() - startTimeRef.current) / MS_IN_S)));
+            const elapsedSeconds = Math.floor((Date.now() - startTimeRef.current) / MS_IN_S);
+            if (elapsedSeconds >= 1) {
+                setDuration(elapsedSeconds);
+            }
         };
         updateDuration();
         const durationTimer = window.setInterval(updateDuration, MS_IN_S);
@@ -195,14 +201,9 @@ export const ReasoningTrigger = memo(({ className, children, getThinkingMessage,
     const thinkingMessage = getThinkingMessage?.(isStreaming, duration) ??
         (isStreaming && !isOpen ? (<span className="animated-gradient-text font-medium">
           {intl.formatMessage({ id: "chat.reasoning.thinking" })}
-        </span>) : duration === undefined ? (<span className="inline-flex items-center gap-2">
-          
+        </span>) : duration === undefined || duration < 1 ? (<span className="inline-flex items-center gap-2">
           <span className="font-medium text-foreground-subtlest">
             {intl.formatMessage({ id: "chat.reasoning.thought" })}
-          </span>
-          <span className="font-normal text-foreground-subtlest">·</span>
-          <span className="font-normal text-foreground-subtlest">
-            {intl.formatMessage({ id: "chat.reasoning.durationFewSeconds" })}
           </span>
         </span>) : (<span className="inline-flex items-center gap-2">
           <span className="font-medium text-foreground-subtlest">

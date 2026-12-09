@@ -135,7 +135,12 @@ const AssistantTextPresentation = memo(function AssistantTextPresentation({ row,
     </div>);
 });
 const ReasoningPresentation = memo(function ReasoningPresentation({ row }: { row: ReasoningRow; }) {
-    const durationSeconds = row.durationMs === undefined ? undefined : Math.max(1, Math.ceil(row.durationMs / 1000));
+    if (row.text.trim().length === 0) {
+        return null;
+    }
+    const durationSeconds = row.durationMs !== undefined && row.durationMs >= 1000
+        ? Math.floor(row.durationMs / 1000)
+        : undefined;
     return (<div data-conversation-share-row-kind="reasoning">
       <Reasoning className="w-full" isStreaming={false} autoCollapseKey={row.state} {...(durationSeconds === undefined ? {} : { duration: durationSeconds })}>
         <ReasoningTrigger streamingText={row.text}/>

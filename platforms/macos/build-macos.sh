@@ -8,7 +8,7 @@ CONTENTS_DIR="${APP_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 RES_DIR="${CONTENTS_DIR}/Resources"
 DMG_STAGING="${DIST_DIR}/dmg-root"
-DMG_OUT="${DIST_DIR}/LemonCode-Pro-v6.2.0-macos-arm64.dmg"
+DMG_OUT="${DIST_DIR}/LemonCode-Pro-v6.2.1-macos-arm64.dmg"
 
 echo "[1/5] Preparing macOS app bundle skeleton..."
 rm -rf "${APP_BUNDLE}" "${DMG_STAGING}" "${DMG_OUT}"
@@ -49,9 +49,9 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>6.2.0</string>
+  <string>6.2.1</string>
   <key>CFBundleVersion</key>
-  <string>6020000</string>
+  <string>6020100</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
   <key>NSHighResolutionCapable</key>

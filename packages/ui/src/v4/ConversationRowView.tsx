@@ -839,8 +839,10 @@ const AssistantTextRowView = memo(function AssistantTextRowView({ row, context, 
 });
 const ReasoningRowView = memo(function ReasoningRowView({ row, contentVariant, }: { row: ReasoningRow; contentVariant?: "default" | "nested"; }) {
     const streaming = row.state === "streaming";
-    const durationSeconds = row.durationMs !== undefined ? Math.max(1, Math.ceil(row.durationMs / 1000)) : undefined;
-    if (streaming && row.text.length === 0) {
+    const durationSeconds = row.durationMs !== undefined && row.durationMs >= 1000
+        ? Math.floor(row.durationMs / 1000)
+        : undefined;
+    if (row.text.trim().length === 0) {
         return null;
     }
     return (<RowShell rowId={row.rowId}>
