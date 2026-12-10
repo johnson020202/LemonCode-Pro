@@ -11,7 +11,8 @@ import { resolveWebCommunityUrl, resolveWebHelpConfig } from "./communityUrl.js"
 import { ConversationShareLandingLoader, ConversationShareLandingStatus } from "./share/ConversationShareLandingPage.js";
 import { ConversationSharePreviewClient, resolveConversationShareRouteLocale } from "./share/conversationSharePreviewClient.js";
 import { isConversationSharePath, resolveConversationShareCodeFromPath } from "./share/conversationShareRoute.js";
-import type { IPlatformService, RemoteTarget, ServerRemoteInfo } from "@lcode/shared";
+import { DesktopCommandIds, type IPlatformService, type RemoteTarget } from "@lcode/shared";
+import { resolveWebBootstrap, type WebBootstrapResult } from "./webBootstrap.js";
 import { parsePairingDeepLink, type PairingDeepLinkRoute } from "./remote/pairingDeepLink.js";
 import { WEB_DEFAULT_THEME, resolveWebInitialTheme } from "./webThemeSeed.js";
 import { saveWebFile } from "./saveWebFile.js";
@@ -124,15 +125,6 @@ const root = createRoot(document.getElementById("root")!);
 const webAuthService = createWebAuthService();
 {
     setStreamClientId(generateMobileDeviceFingerprint());
-}
-interface WebBootstrapResult {
-    wsUrl: string;
-    initialWorkspaceAbsPath?: string;
-    initialWorkspaceIdentity?: string;
-    initialWorkspacePurpose?: "conversation" | "project";
-    initialTaskId?: string;
-    restoreSession?: boolean;
-    allowOpenWorkspace?: boolean;
 }
 type WebServices = Awaited<ReturnType<typeof connectViaWebSocket>>;
 function isWebOAuthCallback(params: URLSearchParams): boolean {
@@ -491,7 +483,12 @@ function createWebPlatform(): IPlatformService {
         quitAndInstallUpdate: () => Promise.resolve(),
         getInstalledEditors: () => Promise.resolve([]),
         openInEditor: () => Promise.resolve({ success: false, error: "Not supported in web mode" }),
-        executeDesktopCommand: () => Promise.resolve(),
+        executeDesktopCommand: async (command) => {
+            // 原生 Turbo 壳没有 Electron 自动更新器；显式打开本项目的发布页面。
+            if (isTurboDesktopRuntime() && command === DesktopCommandIds.CheckForUpdates) {
+                window.open("https://github.com/johnson020202/LemonCode-Pro/releases", "_blank", "noopener,noreferrer");
+            }
+        },
         setApplicationLocale: (_locale) => Promise.resolve(),
         setTitleBarTheme: () => Promise.resolve(),
         getDeviceId: () => {
@@ -509,44 +506,6 @@ function createWebPlatform(): IPlatformService {
             return parts.filter(Boolean).join("|");
         },
     };
-}
-function resolveDefaultWsOrigin(): string {
-    return `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}`;
-}
-async function resolveWebBootstrap(): Promise<WebBootstrapResult> {
-    const params = new URLSearchParams(window.location.search);
-    const remoteId = params.get("remote");
-    const wsUrl = remoteId
-        ? `${resolveDefaultWsOrigin()}/ws/remote/${remoteId}`
-        : `${resolveDefaultWsOrigin()}/ws`;
-    if (remoteId) {
-        return { wsUrl };
-    }
-    try {
-        const response = await fetch("/api/server-info", { cache: "no-store", });
-        if (!response.ok) {
-            return { wsUrl };
-        }
-        const serverInfo = (await response.json()) as Partial<ServerRemoteInfo>;
-        const rawWorkspace = Array.isArray(serverInfo.workspaces) ? serverInfo.workspaces[0] : undefined;
-        const normalizedPath = rawWorkspace?.path?.replace(/\\/g, "/") ?? "";
-        const isInternalRuntimeDir = normalizedPath.endsWith("/Contents/Resources/runtime");
-        const workspace = isInternalRuntimeDir ? undefined : rawWorkspace;
-        const isDefaultConversationWorkspace = normalizedPath.endsWith("/.lcode/workspace/default");
-        const taskId = params.get("task")?.trim();
-        return {
-            wsUrl,
-            ...(workspace?.path ? { initialWorkspaceAbsPath: workspace.path } : {}),
-            ...(workspace?.workspaceIdentity
-                ? { initialWorkspaceIdentity: workspace.workspaceIdentity }
-                : {}),
-            ...(isDefaultConversationWorkspace ? { initialWorkspacePurpose: "conversation" as const } : {}),
-            ...(taskId && /^[A-Za-z0-9_-]{1,200}$/u.test(taskId) ? { initialTaskId: taskId } : {}),
-        };
-    }
-    catch {
-        return { wsUrl };
-    }
 }
 function WebBootstrapErrorScreen({ message }: { message: string; }) {
     return (<div className="h-dvh min-h-dvh w-screen bg-background text-foreground">
@@ -709,7 +668,7 @@ async function bootstrapWebApp() {
     }
     let bootstrap: WebBootstrapResult;
     try {
-        bootstrap = await resolveWebBootstrap();
+        bootstrap = await resolveWebBootstrap(window.location.href);
     }
     catch (error) {
         renderWebBootstrapError(error);

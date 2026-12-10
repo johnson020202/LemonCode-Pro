@@ -223,6 +223,13 @@ function replaceGroup(state: WorkbenchGroupSnapshot, group: WorkbenchGroup): Wor
     const groups = { ...state.groups, [group.id]: group };
     return { activeGroupId: group.id, groups, sessionIndex: rebuildSessionIndex(groups), };
 }
+// 焦点和分割比例不会改变会话归属，不必在每次切换窗格时扫描所有历史分组。
+function updateGroupLayout(state: WorkbenchGroupSnapshot, group: WorkbenchGroup): WorkbenchGroupSnapshot {
+    if (state.groups[group.id] === group) {
+        return state.activeGroupId === group.id ? state : { ...state, activeGroupId: group.id };
+    }
+    return { ...state, activeGroupId: group.id, groups: { ...state.groups, [group.id]: group } };
+}
 function removeGroup(state: WorkbenchGroupSnapshot, groupId: string): WorkbenchGroupSnapshot {
     const groups = { ...state.groups };
     delete groups[groupId];
@@ -272,7 +279,7 @@ function focusSessionInSnapshot(state: WorkbenchGroupSnapshot, binding: Workbenc
         return state;
     }
     const focused = focusWorkbenchGroupPane(group, paneId);
-    return replaceGroup({ ...state, activeGroupId: groupId, }, focused);
+    return updateGroupLayout(state, focused);
 }
 function bindPaneSessionInSnapshot(state: WorkbenchGroupSnapshot, groupId: string, paneId: string, sessionId: string): WorkbenchGroupSnapshot {
     const group = state.groups[groupId];
@@ -543,9 +550,7 @@ export const useWorkbenchGroupStore = create<WorkbenchGroupStore>()((set, get) =
                 return state;
             }
             const focused = focusWorkbenchGroupPane(group, paneId);
-            return focused === group && state.activeGroupId === groupId
-                ? state
-                : replaceGroup({ ...state, activeGroupId: groupId }, focused);
+            return updateGroupLayout(state, focused);
         });
     },
     closePane: (groupId, paneId) => {
@@ -596,7 +601,7 @@ export const useWorkbenchGroupStore = create<WorkbenchGroupStore>()((set, get) =
             if (nextLayout.root === group.root) {
                 return state;
             }
-            return replaceGroup(state, { ...group, root: nextLayout.root, updatedAt: Date.now(), });
+            return updateGroupLayout(state, { ...group, root: nextLayout.root, updatedAt: Date.now(), });
         });
     },
     isSessionGrouped: (scope, sessionId) => {

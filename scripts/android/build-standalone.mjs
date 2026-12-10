@@ -2,11 +2,13 @@
 //   1) 共享 Web 生产构建 → .android-tools/web-assets/www → payload 中的 server/www
 //   2) 本机服务端 bundle + 内置 Provider 配置
 //   3) 上游 Agent CLI（lcode.cjs）
-//   4) Termux aarch64 运行时（校验 SHA-256）→ 精简 → jniLibs + assets 数据包
+//   4) Rust Turbo JNI（NDK）
+//   5) Termux aarch64 运行时（校验 SHA-256）→ 精简 → jniLibs + assets 数据包
 // 所有步骤都是幂等的；产物目录由脚本自行重建，构建机无需预置大文件。
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { resolve } from "node:path";
+import { buildAndroidNative } from "./build-native.mjs";
 import { buildServerBundle } from "./build-runtime.mjs";
 import { fetchRuntimePackages } from "./fetch-runtime.mjs";
 import { buildAndroidRuntime } from "./build-runtime-package.mjs";
@@ -23,7 +25,7 @@ async function step(name, action) {
 export async function buildStandaloneInputs({ root = repoRoot } = {}) {
   await step("shared web production build", async () => {
     const { main } = await import("./build-web.mjs");
-    await main([]);
+    await main([], { root });
   });
   await step("local server bundle", () => buildServerBundle({ root }));
   await step("agent cli build", async () => {
@@ -35,6 +37,7 @@ export async function buildStandaloneInputs({ root = repoRoot } = {}) {
       env: { ...process.env, NODE_OPTIONS: "--max-old-space-size=6144" },
     });
   });
+  await step("Rust Turbo JNI", () => buildAndroidNative({ root }));
   await step("termux runtime packages", () => fetchRuntimePackages({ root }));
   await step("runtime payload", () => buildAndroidRuntime({ root }));
   return step("apk runtime packaging", () => packageRuntimeForApk({ root }));

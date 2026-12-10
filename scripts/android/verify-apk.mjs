@@ -1,8 +1,8 @@
 // 校验产出的 APK 确实包含可独立运行的运行时：
 // - 只接受 arm64-v8a 原生库与 assets 运行时数据包；
 // - manifest 里每个链接都能在 APK 的 lib/ 中找到对应 lib*.so；
-// - 不含 source map、调试签名只能来自 debug 构建；
-// - 元数据明确声明 standalone 与功能对等状态，避免把预览包当作全功能交付。
+// - 不含 source map；APK 签名由发布流程的 apksigner 单独校验；
+// - 报告随包构建元数据，但 APK 内容检查不等同于真机功能验收。
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -62,6 +62,33 @@ async function verifyRuntimePayload(path) {
   return assets.size;
 }
 
+export function verifyNativeLayout(manifest, entries) {
+  const libPrefix = "lib/arm64-v8a/";
+  const native = new Set(
+    entries.filter((entry) => entry.startsWith("lib/") && !entry.endsWith("/")),
+  );
+  if (manifest.abi !== "arm64-v8a" || [...native].some((entry) => !entry.startsWith(libPrefix))) {
+    throw new Error("Unexpected APK runtime ABI; expected only arm64-v8a");
+  }
+  if (!native.has(libPrefix + "liblcode_turbo.so")) {
+    throw new Error("APK is missing the Turbo JNI library");
+  }
+  if (
+    !manifest.nodePath ||
+    !manifest.links.some(
+      (link) => link.path === "usr/bin/node" && link.soname === manifest.nodePath,
+    )
+  ) {
+    throw new Error("Runtime manifest is missing the Node executable mapping");
+  }
+  const missing = manifest.links
+    .map((link) => libPrefix + link.soname)
+    .filter((entry) => !native.has(entry));
+  if (missing.length) {
+    throw new Error(`Runtime links missing from APK: ${missing.slice(0, 5).join(", ")}`);
+  }
+}
+
 export async function inspectApk(apkPath) {
   const work = await mkdtemp(join(tmpdir(), "lcode-apk-"));
   try {
@@ -72,13 +99,7 @@ export async function inspectApk(apkPath) {
     const entries = await run("unzip", ["-Z1", apkPath], { maxBuffer: 8 * 1024 * 1024 }).then(
       ({ stdout }) => stdout.split("\n"),
     );
-    const native = new Set(entries.filter((entry) => entry.startsWith("lib/")));
-    const missing = manifest.links
-      .map((link) => `lib/arm64-v8a/${link.soname}`)
-      .filter((entry) => !native.has(entry));
-    if (missing.length) {
-      throw new Error(`Runtime links missing from APK: ${missing.slice(0, 5).join(", ")}`);
-    }
+    verifyNativeLayout(manifest, entries);
     if (!entries.includes("assets/runtime/runtime-payload.tar")) {
       throw new Error("APK is missing the runtime data payload");
     }

@@ -1,0 +1,5 @@
+# Web startup and desktop help
+
+- The regular app bootstrap owns the target WebSocket URL. The optional `/api/server-info` discovery must not hold up connection indefinitely. Give only this HTTP request (including its body) 2 seconds; on failure connect without a workspace hint. A valid task ID from the launch URL is independent of discovery. Explicit remote attachment URLs already know their socket and must not request local discovery.
+- The Turbo desktop wrapper has no background updater. Its Help > Check for updates entry opens this project's Releases page instead of invoking the stub for Electron desktop commands. Plain web and Android do not expose the desktop entry. The existing idle state keeps this manual entry enabled; no automatic download or install is started.
+- For workbench groups, the session index changes only when a group's session bindings change, not when focus or divider ratio changes. A repeated selection of the same session in the same pane is a true no-op and must not write local storage.

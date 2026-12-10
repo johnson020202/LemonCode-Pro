@@ -10,9 +10,11 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 const repoRoot = resolve(import.meta.dirname, "../..");
-const outputDir = resolve(repoRoot, ".android-tools/runtime-bundle");
 
-export async function buildServerBundle({ root = repoRoot, outDir = outputDir } = {}) {
+export async function buildServerBundle({
+  root = repoRoot,
+  outDir = resolve(root, ".android-tools/runtime-bundle"),
+} = {}) {
   const builtinProviderConfig = (
     await readFile(resolve(root, "config/provider/lcode-builtin.json"), "utf8")
   ).trim();

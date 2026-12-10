@@ -75,10 +75,10 @@ export async function stageAssets(root, metadata) {
     JSON.stringify(
       {
         ...metadata,
-        // 独立运行：本机 Node + Rust Turbo 运行时执行完整服务端、交互式 PTY 终端与 Agent，支持极速扫码同步桌面。
+        // 随包本机运行时不等同于桌面功能验收。
         mode: "standalone-android",
         standalone: true,
-        fullFeatureParity: true,
+        fullFeatureParity: false,
       },
       null,
       2,
@@ -87,20 +87,20 @@ export async function stageAssets(root, metadata) {
   return target;
 }
 
-export async function main(argv = process.argv.slice(2)) {
+export async function main(argv = process.argv.slice(2), { root = repoRoot } = {}) {
   if (argv.some((arg) => arg !== "--stage-only"))
     throw new Error("Usage: node scripts/android/build-web.mjs [--stage-only]");
   const androidVersion = androidBuildVersion(process.env);
-  const baseline = await checkParity(repoRoot);
-  const { version } = JSON.parse(await readFile(join(repoRoot, "package.json"), "utf8"));
+  const baseline = await checkParity(root);
+  const { version } = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
   if (!argv.includes("--stage-only")) {
-    await command("pnpm", ["--filter", "@lcode/web", "build"], repoRoot, {
+    await command("pnpm", ["--filter", "@lcode/web", "build"], root, {
       ...process.env,
       LCODE_ENV: "production",
       LCODE_COMMIT: baseline.currentSha,
     });
   }
-  const target = await stageAssets(repoRoot, {
+  const target = await stageAssets(root, {
     upstreamSha: baseline.upstreamSha,
     sourceSha: baseline.currentSha,
     sourceDirty: baseline.sourceDirty,
