@@ -1,10 +1,11 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { LCodeTaskMeta } from "@lcode/shared";
 import { GroupedTaskItem } from "@/workspace-grouped-tasks/task-item.js";
 import { taskKey } from "@/workspace-grouped-tasks/ids.js";
 import { isPotentialVerticalScrollContainer, scrollGroupedTaskVirtualizerToOffset } from "@/workspace-grouped-tasks/virtualized-scroll.js";
 import type { TaskGroupMenuItem } from "@/workspace-grouped-tasks/types.js";
+import { prewarmWorkspaceSession } from "@/v4/workspaceConnectionRegistry.js";
 const GROUPED_TASK_ROW_ESTIMATE_PX = 32;
 const GROUPED_TASK_VIRTUALIZATION_THRESHOLD = 80;
 const GROUPED_TASK_VIRTUALIZATION_OVERSCAN = 12;
@@ -51,6 +52,26 @@ export function VirtualizedGroupedTaskList({ tasks, groupId, groups, activeWorks
     const [scrollElement, setScrollElement] = useState<HTMLElement | null>(null);
     const [scrollMargin, setScrollMargin] = useState(0);
     const shouldVirtualize = shouldVirtualizeGroupedTasks(tasks.length);
+    const prewarmCandidates = useMemo(() => tasks.slice(0, 8), [tasks]);
+    const prewarmSignature = useMemo(() => prewarmCandidates.map((t) => `${t.workspacePath}:${t.taskId}`).join("|"), [prewarmCandidates]);
+    useEffect(() => {
+        if (!prewarmSignature) {
+            return undefined;
+        }
+        const timers = prewarmCandidates.map((task, index) => window.setTimeout(() => {
+            if (!task.workspacePath || !task.taskId)
+                return;
+            const rsId = getTaskRemoteSessionId(task);
+            prewarmWorkspaceSession({
+                workspacePath: task.workspacePath,
+                ...(task.workspaceIdentity ? { workspaceIdentity: task.workspaceIdentity } : {}),
+                ...(rsId ? { remoteSessionId: rsId } : {}),
+            }, task.taskId);
+        }, 350 + index * 120));
+        return () => {
+            timers.forEach((id) => window.clearTimeout(id));
+        };
+    }, [getTaskRemoteSessionId, prewarmCandidates, prewarmSignature]);
     const getItemKey = useCallback((index: number) => taskKey(tasks[index] ?? { workspacePath: "", taskId: String(index) }), [tasks]);
     const updateScrollMargin = useCallback(() => {
         const listElement = listRef.current;

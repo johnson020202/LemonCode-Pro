@@ -549,6 +549,10 @@ function ConversationTimelineImpl({ rows, pendingGuides = EMPTY_PENDING_GUIDES, 
         const messageLayer = messageLayerRef.current;
         if (!scrollElement || !messageLayer)
             return;
+        // 切换会话时先清除上个会话遗留的 -webkit-mask-position，杜绝 macOS WKWebView
+        // 在较短会话上沿用旧偏移导致整屏被透明遮罩盖住（白屏）的问题！
+        messageLayer.style.maskImage = "none";
+        messageLayer.style.webkitMaskImage = "none";
         const sync = () => syncMessageLayerMask(scrollElement);
         sync();
         if (typeof ResizeObserver !== "undefined") {
@@ -559,7 +563,7 @@ function ConversationTimelineImpl({ rows, pendingGuides = EMPTY_PENDING_GUIDES, 
         }
         window.addEventListener("resize", sync);
         return () => window.removeEventListener("resize", sync);
-    }, [syncMessageLayerMask, renderUnits.length === 0]);
+    }, [syncMessageLayerMask, sessionKey, renderUnits.length === 0, totalSize]);
     const buildCurrentScrollMemoryState = useCallback((element: HTMLDivElement): ChatSessionScrollMemoryState => {
         const metrics = { scrollTop: element.scrollTop, viewportHeight: element.clientHeight, contentHeight: element.scrollHeight, };
         const wasPinnedToBottom = reconcileFollowingForContentAnchor({ following: followingRef.current, metrics, lastObservedScrollTop: lastObservedScrollTopRef.current, });
@@ -952,9 +956,14 @@ function ConversationTimelineImpl({ rows, pendingGuides = EMPTY_PENDING_GUIDES, 
                 followingRef.current = initialFollowing();
                 setBackToBottomVisible(false);
                 scrollToBottom();
-                return;
             }
-            restoreScrollMemory(restoredState);
+            else {
+                restoreScrollMemory(restoredState);
+            }
+            virtualizer.measure();
+            if (scrollRef.current) {
+                syncMessageLayerMask(scrollRef.current);
+            }
         };
         restore();
         let releaseGuardFrame: number | null = null;
@@ -964,6 +973,10 @@ function ConversationTimelineImpl({ rows, pendingGuides = EMPTY_PENDING_GUIDES, 
             }
             releaseGuardFrame = window.requestAnimationFrame(() => {
                 suppressVirtualizerAdjustmentDuringRestoreRef.current = false;
+                virtualizer.measure();
+                if (scrollRef.current) {
+                    syncMessageLayerMask(scrollRef.current);
+                }
             });
         });
         return () => {

@@ -181,7 +181,7 @@ async fn handle_health(State(st): State<Arc<TurboState>>) -> Json<Value> {
     Json(json!({
         "ok": true,
         "engine": "lemoncode-turbo",
-        "version": "6.5.1",
+        "version": "6.6.0",
         "gatewayPort": st.gateway_port,
         "upstreamPort": st.upstream_port,
         "lanIps": enumerate_lan_ips(),
@@ -850,7 +850,7 @@ async fn run_wan_ws_accelerator(
     };
 
     let Ok(Ok((remote_ws, _))) =
-        tokio::time::timeout(Duration::from_secs(8), connect_ws_smart(&target_url)).await
+        tokio::time::timeout(Duration::from_secs(4), connect_ws_smart(&target_url)).await
     else {
         let mut s = local_ws;
         let _ = s.close().await;
@@ -1082,57 +1082,131 @@ impl TurboState {
                     relay_ws, room.room_id, room.host_token
                 );
 
-                match tokio::time::timeout(Duration::from_secs(8), connect_ws_smart(&ctl_url)).await {
+                match tokio::time::timeout(Duration::from_secs(5), connect_ws_smart(&ctl_url)).await {
                     Ok(Ok((ws_stream, _))) => {
                         if is_primary {
                             self.sync.cloud_tunnel_online.store(true, Ordering::SeqCst);
                             *self.sync.cloud_ready_room_id.write() = Some(room.room_id.clone());
                         }
                         let (mut sink, mut stream) = ws_stream.split();
-                        let mut ping_tick = tokio::time::interval(Duration::from_secs(20));
+                        // Strict bidirectional liveness watchdog: detect half-open TCP after Mac sleep
+                        // or NAT timeout within <=24s instead of hanging for 15+ min kernel retransmit!
+                        let mut ping_tick = tokio::time::interval(Duration::from_secs(10));
                         ping_tick.tick().await;
+                        let mut last_inbound = std::time::Instant::now();
+                        let (standby_cancel_tx, standby_cancel_rx) = tokio::sync::watch::channel(false);
+                        let active_standby = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
                         loop {
                             tokio::select! {
                                 _ = change_rx.changed() => {
+                                    let _ = standby_cancel_tx.send(true);
                                     let _ = sink.close().await;
                                     break;
                                 }
                                 _ = ping_tick.tick() => {
+                                    if last_inbound.elapsed() > Duration::from_secs(24) {
+                                        let _ = standby_cancel_tx.send(true);
+                                        let _ = sink.close().await;
+                                        break;
+                                    }
                                     if sink.send(TungMsg::Text("{\"type\":\"ping\"}".into())).await.is_err() {
+                                        let _ = standby_cancel_tx.send(true);
                                         break;
                                     }
                                 }
                                 msg = stream.next() => {
                                     match msg {
                                         Some(Ok(TungMsg::Text(txt))) => {
+                                            last_inbound = std::time::Instant::now();
                                             if let Ok(v) = serde_json::from_str::<Value>(&txt) {
-                                                if v.get("type").and_then(|t| t.as_str()) == Some("spawn_bridge") {
-                                                    let conn_id = v.get("connId").and_then(|x| x.as_str()).unwrap_or_default().to_string();
-                                                    let kind = v.get("kind").and_then(|x| x.as_str()).unwrap_or("data").to_string();
-                                                    let query = v.get("query").and_then(|x| x.as_str()).unwrap_or_default().to_string();
-                                                    let ua = v.get("ua").and_then(|x| x.as_str()).unwrap_or("Android 5G").to_string();
-                                                    if !conn_id.is_empty() {
-                                                        tokio::spawn(run_cloud_host_bridge(
-                                                            self.clone(),
-                                                            relay_ws.clone(),
-                                                            room.room_id.clone(),
-                                                            room.host_token.clone(),
-                                                            conn_id,
-                                                            kind,
-                                                            query,
-                                                            ua,
-                                                        ));
+                                                match v.get("type").and_then(|t| t.as_str()) {
+                                                    Some("relay.ready") if is_primary => {
+                                                        let target = v
+                                                            .get("standbyPool")
+                                                            .and_then(|x| x.as_u64())
+                                                            .unwrap_or(0)
+                                                            .min(2) as usize;
+                                                        for _ in 0..target {
+                                                            let cur = active_standby.load(Ordering::SeqCst);
+                                                            if cur >= 2 {
+                                                                break;
+                                                            }
+                                                            active_standby.fetch_add(1, Ordering::SeqCst);
+                                                            tokio::spawn(run_standby_cloud_bridge(
+                                                                self.clone(),
+                                                                relay_ws.clone(),
+                                                                room.room_id.clone(),
+                                                                room.host_token.clone(),
+                                                                standby_cancel_rx.clone(),
+                                                                active_standby.clone(),
+                                                            ));
+                                                        }
                                                     }
+                                                    Some("replenish_standby") if is_primary => {
+                                                        let needed = v
+                                                            .get("needed")
+                                                            .and_then(|x| x.as_u64())
+                                                            .unwrap_or(1)
+                                                            .min(2) as usize;
+                                                        for _ in 0..needed {
+                                                            let cur = active_standby.load(Ordering::SeqCst);
+                                                            if cur >= 2 {
+                                                                break;
+                                                            }
+                                                            active_standby.fetch_add(1, Ordering::SeqCst);
+                                                            tokio::spawn(run_standby_cloud_bridge(
+                                                                self.clone(),
+                                                                relay_ws.clone(),
+                                                                room.room_id.clone(),
+                                                                room.host_token.clone(),
+                                                                standby_cancel_rx.clone(),
+                                                                active_standby.clone(),
+                                                            ));
+                                                        }
+                                                    }
+                                                    Some("spawn_bridge") => {
+                                                        let conn_id = v.get("connId").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+                                                        let kind = v.get("kind").and_then(|x| x.as_str()).unwrap_or("data").to_string();
+                                                        let query = v.get("query").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+                                                        let ua = v.get("ua").and_then(|x| x.as_str()).unwrap_or("Android 5G").to_string();
+                                                        if !conn_id.is_empty() {
+                                                            tokio::spawn(run_cloud_host_bridge(
+                                                                self.clone(),
+                                                                relay_ws.clone(),
+                                                                room.room_id.clone(),
+                                                                room.host_token.clone(),
+                                                                conn_id,
+                                                                kind,
+                                                                query,
+                                                                ua,
+                                                            ));
+                                                        }
+                                                    }
+                                                    _ => {}
                                                 }
                                             }
                                         }
-                                        Some(Ok(TungMsg::Close(_))) | None | Some(Err(_)) => break,
+                                        Some(Ok(TungMsg::Ping(payload))) => {
+                                            last_inbound = std::time::Instant::now();
+                                            if sink.send(TungMsg::Pong(payload)).await.is_err() {
+                                                let _ = standby_cancel_tx.send(true);
+                                                break;
+                                            }
+                                        }
+                                        Some(Ok(TungMsg::Pong(_))) | Some(Ok(TungMsg::Binary(_))) => {
+                                            last_inbound = std::time::Instant::now();
+                                        }
+                                        Some(Ok(TungMsg::Close(_))) | None | Some(Err(_)) => {
+                                            let _ = standby_cancel_tx.send(true);
+                                            break;
+                                        }
                                         _ => {}
                                     }
                                 }
                             }
                         }
+                        let _ = standby_cancel_tx.send(true);
                         if is_primary {
                             self.sync.cloud_tunnel_online.store(false, Ordering::SeqCst);
                         }
@@ -1143,12 +1217,77 @@ impl TurboState {
                         }
                         tokio::select! {
                             _ = change_rx.changed() => {}
-                            _ = tokio::time::sleep(Duration::from_millis(800)) => {}
+                            _ = tokio::time::sleep(Duration::from_millis(400)) => {}
                         }
                     }
                 }
             }
         });
+    }
+}
+
+async fn run_standby_cloud_bridge(
+    st: Arc<TurboState>,
+    relay_ws: String,
+    room_id: String,
+    host_token: String,
+    mut cancel_rx: tokio::sync::watch::Receiver<bool>,
+    active_standby: Arc<std::sync::atomic::AtomicUsize>,
+) {
+    struct StandbyGuard(Arc<std::sync::atomic::AtomicUsize>, bool);
+    impl Drop for StandbyGuard {
+        fn drop(&mut self) {
+            if !self.1 {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+    }
+    let mut guard = StandbyGuard(active_standby, false);
+
+    let standby_url = format!(
+        "{}/ws/host-bridge-standby?roomId={}&hostToken={}",
+        relay_ws, room_id, host_token
+    );
+    let Ok(Ok((mut bridge_ws, _))) =
+        tokio::time::timeout(Duration::from_secs(8), connect_ws_smart(&standby_url)).await
+    else {
+        return;
+    };
+
+    loop {
+        tokio::select! {
+            _ = cancel_rx.changed() => {
+                if *cancel_rx.borrow() {
+                    let _ = bridge_ws.close(None).await;
+                    return;
+                }
+            }
+            msg = bridge_ws.next() => {
+                match msg {
+                    Some(Ok(TungMsg::Ping(payload))) => {
+                        if bridge_ws.send(TungMsg::Pong(payload)).await.is_err() {
+                            return;
+                        }
+                    }
+                    Some(Ok(TungMsg::Text(txt))) => {
+                        if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                            if v.get("type").and_then(|t| t.as_str()) == Some("claim_bridge") {
+                                let kind = v.get("kind").and_then(|x| x.as_str()).unwrap_or("data").to_string();
+                                let query = v.get("query").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+                                let ua = v.get("ua").and_then(|x| x.as_str()).unwrap_or("Android 5G").to_string();
+                                // Promoted out of standby pool into live mobile session -> decrement pool counter immediately
+                                guard.0.fetch_sub(1, Ordering::SeqCst);
+                                guard.1 = true;
+                                serve_cloud_bridge_socket(st, bridge_ws, room_id, kind, query, ua).await;
+                                return;
+                            }
+                        }
+                    }
+                    Some(Ok(TungMsg::Close(_))) | None | Some(Err(_)) => return,
+                    _ => {}
+                }
+            }
+        }
     }
 }
 
@@ -1167,11 +1306,25 @@ async fn run_cloud_host_bridge(
         "{}/ws/host-bridge?roomId={}&connId={}&hostToken={}",
         relay_ws, room_id, conn_id, host_token
     );
-    let Ok(Ok((mut bridge_ws, _))) =
+    let Ok(Ok((bridge_ws, _))) =
         tokio::time::timeout(Duration::from_secs(8), connect_ws_smart(&bridge_url)).await
     else {
         return;
     };
+
+    serve_cloud_bridge_socket(st, bridge_ws, room_id, kind, query, ua).await;
+}
+
+async fn serve_cloud_bridge_socket(
+    st: Arc<TurboState>,
+    mut bridge_ws: tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    room_id: String,
+    kind: String,
+    query: String,
+    ua: String,
+) {
 
     let params: HashMap<String, String> = url::form_urlencoded::parse(query.as_bytes())
         .into_owned()
@@ -1273,7 +1426,19 @@ async fn run_resumable_tung_bridge(
                 st.sync.bridge_sessions.insert(session_key.clone(), s.clone());
                 (s, false)
             }
-            Err(_) => return,
+            Err(_) => {
+                // Desktop RPC 上游暂不可用（重启/过载）：显式关闭并让手机立即重试，
+                // 而不是让客户端空等 10s 建桥超时。
+                let _ = mobile_ws
+                    .send(TungMsg::Close(Some(
+                        tokio_tungstenite::tungstenite::protocol::CloseFrame {
+                            code: tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Library(1013),
+                            reason: "upstream unavailable".into(),
+                        },
+                    )))
+                    .await;
+                return;
+            }
         }
     };
 
@@ -1547,7 +1712,16 @@ async fn run_resumable_mobile_bridge(
                 st.sync.bridge_sessions.insert(session_key.clone(), s.clone());
                 (s, false)
             }
-            Err(_) => return,
+            Err(_) => {
+                // 同云端桥：上游不可用时快速失败，让手机立刻重试。
+                let _ = mobile_ws
+                    .send(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
+                        code: 1013,
+                        reason: "upstream unavailable".into(),
+                    })))
+                    .await;
+                return;
+            }
         }
     };
 

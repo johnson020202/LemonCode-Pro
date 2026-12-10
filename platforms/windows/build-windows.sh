@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DIST_DIR="${ROOT_DIR}/dist/windows"
-PKG_NAME="LemonCode-Pro-v6.5.1-windows-x64"
+PKG_NAME="LemonCode-Pro-v6.6.0-windows-x64"
 STAGE_DIR="${DIST_DIR}/${PKG_NAME}"
 ZIP_OUT="${DIST_DIR}/${PKG_NAME}.zip"
 

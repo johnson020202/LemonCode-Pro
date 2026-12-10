@@ -5,7 +5,7 @@ import type { PairingFailureKey } from "./pairingFrames.js";
 import { createRetryDelay, CREDENTIAL_DEATH_KEYS, DATA_SOCKET_RETRY_DEADLINE_MS, DATA_SOCKET_RETRY_DELAY_MS, DATA_SOCKET_RETRY_KEYS, retirePairingCredentialOnFailure, shouldFallbackToPairingCapability } from "./mirrorReconnect.js";
 import { buildDataSocketUrl, buildPairingSocketUrl, connectBridgedDataSocket, MobileBridgeError, openPairingSocket, type MobileDataServices, type PairingSocketOutcome } from "./pairingSockets.js";
 type PairingPhase = { kind: "connecting"; } | { kind: "waiting-confirm"; } | { kind: "bridging"; } | { kind: "failed"; key: PairingFailureKey; detail?: string; };
-const RETRYABLE_KEYS: ReadonlySet<PairingFailureKey> = new Set([ "network", "timeout", "heartbeat", "bridge-timeout", "busy", ]);
+const RETRYABLE_KEYS: ReadonlySet<PairingFailureKey> = DATA_SOCKET_RETRY_KEYS;
 const PAIRING_COPY = {
     "zh-CN": {
         documentTitle: "LCode \u8FDC\u7A0B\u914D\u5BF9",

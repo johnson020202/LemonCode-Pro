@@ -206,7 +206,9 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({ mode
         } as const;
         const content = (<>
           <span className="flex min-w-0 flex-1 items-center gap-1.5 text-left">
-            <span className="min-w-0 flex-1 overflow-x-auto overscroll-x-contain touch-pan-x whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:overflow-hidden sm:truncate" title={item.name}>
+            {/* 手机上不能声明 touch-pan-x：touch-action:pan-x 会吞掉从模型名上开始的竖向滑动，
+                表现为选模型时列表上下滑动不灵敏。保持默认 touch-action，由浏览器按手势方向判定。 */}
+            <span className="min-w-0 flex-1 overflow-x-auto overscroll-x-contain whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:overflow-hidden sm:truncate" title={item.name}>
               {item.name}
             </span>
             {item.badgeLabel ? (<span className={MODEL_CONFIG_SELECT_BADGE_CLASS_NAME}>{item.badgeLabel}</span>) : null}
@@ -233,11 +235,11 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({ mode
           {itemLocked && itemSelected ? (<CheckIcon className="size-4 text-foreground-subtle"/>) : null}
         </>);
         if (itemLocked) {
-            return (<DropdownMenuItem key={itemKey} {...commonProps} className="min-h-8 cursor-not-allowed gap-2 px-2 text-ui-base text-foreground-subtlest data-[highlighted]:text-foreground-subtlest" onSelect={(event) => event.preventDefault()}>
+            return (<DropdownMenuItem key={itemKey} {...commonProps} className="min-h-8 max-sm:min-h-10 cursor-not-allowed gap-2 px-2 text-ui-base text-foreground-subtlest data-[highlighted]:text-foreground-subtlest" onSelect={(event) => event.preventDefault()}>
             {content}
           </DropdownMenuItem>);
         }
-        return (<DropdownMenuRadioItem key={itemKey} {...commonProps} value={item.value} className="min-h-8 gap-2 pl-2 pr-8 text-ui-base" onSelect={() => {
+        return (<DropdownMenuRadioItem key={itemKey} {...commonProps} value={item.value} className="min-h-8 max-sm:min-h-10 gap-2 pl-2 pr-8 text-ui-base" onSelect={() => {
                 handleModelValueChange(item.value);
                 handlePopoverOpenChange(false);
             }}>
@@ -308,7 +310,7 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({ mode
         </ControlHintTooltip>) : (modelTrigger)}
       {open ? (<DropdownMenuContent className={cn(shouldShowProviderLevel
                 ? useInlineAccordionGroups
-                    ? "w-[min(22rem,calc(100vw-1.5rem))] max-h-[min(72dvh,28rem)] overflow-y-auto"
+                    ? "w-[min(22rem,calc(100vw-1.5rem))] max-h-[min(80dvh,34rem)] overflow-y-auto"
                     : "w-max min-w-48 max-w-[calc(100vw-2rem)]"
                 : "w-48 max-h-72 overflow-y-auto")} align={contentAlign} side={contentSide} onCloseAutoFocus={(event) => {
                 if (!focusSelectorOnClose) {

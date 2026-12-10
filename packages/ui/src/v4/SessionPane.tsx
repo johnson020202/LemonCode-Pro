@@ -302,7 +302,11 @@ export function SessionPane({ paneId, sessionId, openTrigger, rootSessionId, rea
     }, [conversationTelemetry, conversationTelemetryForegroundEnabled, sessionId, telemetryVisible]);
     const [lease, setLease] = useState<SessionLease | null>(null);
     const [repairLease, setRepairLease] = useState<SessionLease | null>(null);
-    const state = useConversationProjection(lease);
+    const activeLease = sessionId !== null && lease?.sessionId === sessionId ? lease : null;
+    const leaseForProjection = sessionId !== null ? activeLease : lease;
+    const peekedStore = !activeLease && sessionId ? layer.peekStore(sessionId) : null;
+    const peekedSnapshot = !activeLease && !peekedStore && sessionId ? layer.peekSnapshot(sessionId) : null;
+    const state = useConversationProjection(leaseForProjection, peekedStore, peekedSnapshot);
     const snapshot = state.snapshot;
     const executionWorkspacePath = snapshot?.executionWorkspace?.workspacePath ?? workspacePath;
     const executionWorkspaceIdentity = snapshot?.executionWorkspace?.workspaceIdentity ?? workspaceIdentity;
@@ -2060,7 +2064,9 @@ export function SessionPane({ paneId, sessionId, openTrigger, rootSessionId, rea
         workspacePath,
         workspaceIdentity,
     });
-    useEffect(() => {
+    // 用 layout effect 同步挂载租约：切换会话时首帧就能拿到（可能来自暖缓存的）store，
+    // 不再出现 effect 之前的空白帧。
+    useLayoutEffect(() => {
         if (!effectiveSessionId) {
             setLease(null);
             return;
@@ -2969,7 +2975,7 @@ export function SessionPane({ paneId, sessionId, openTrigger, rootSessionId, rea
     const isDraft = sessionId === null;
     const showingWorktreePreparation = isDraft && hasDraftWorktreePreparation(draftExecution);
     const initialWorktreePreparationSlot = useMemo(() => sessionId && isWorktreeSession ? (<SessionWorktreePreparation key={`${workspaceKey}:${sessionId}`} workspacePath={workspacePath} workspaceIdentity={workspaceIdentity} sessionId={sessionId}/>) : undefined, [workspaceKey, workspacePath, workspaceIdentity, sessionId, isWorktreeSession]);
-    const timelineSnapshot = !isDraft && (lease === null || sessionLeaseReady) && snapshot?.sessionId === sessionId
+    const timelineSnapshot = !isDraft && snapshot?.sessionId === sessionId
         ? snapshot
         : null;
     const shareHandoverContext = snapshot?.sharedContextImport && "contextId" in snapshot.sharedContextImport
@@ -3566,6 +3572,20 @@ export function SessionPane({ paneId, sessionId, openTrigger, rootSessionId, rea
                 importedShare &&
                     (importedShare.rows.length > 0 || importedShare.unsupportedRowCount > 0) ? (<ConversationShareImportNotice rows={importedShare.rows} unsupportedRowCount={importedShare.unsupportedRowCount} artifactNames={importedShareArtifactNames} artifactWorkspaceRelativePaths={importedShareArtifactWorkspaceRelativePaths} workspacePath={workspacePath} {...(workspaceIdentity ? { workspaceIdentity } : {})} {...(remoteSessionId ? { workspaceRemoteSessionId: remoteSessionId } : {})} locale={locale} theme={theme} codePreviewSettings={codePreviewSettings} onOpenShareUrl={onOpenBrowserUrl ? handleOpenImportedShareUrl : undefined} onOpenFileLink={onOpenFileLink} onOpenCodeViewer={onOpenCodeViewer}/>) : null} initialUserInputSlot={initialWorktreePreparationSlot} emptyState={isDraft && !showingWorktreePreparation ? (<div data-testid={TID_CHAT_EMPTY} className="w-full">
                     <ConversationDraftEmptyState />
+                  </div>) : !isDraft && !timelineSnapshot ? (<div data-testid="v4-session-loading-skeleton" className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-6 py-8">
+                    <div className="ml-auto flex w-3/5 flex-col items-end gap-2 rounded-2xl border border-outline/40 bg-surface/70 px-4 py-3">
+                      <div className="h-3.5 w-4/5 animate-pulse rounded bg-foreground/15"/>
+                      <div className="h-3.5 w-2/5 animate-pulse rounded bg-foreground/10"/>
+                    </div>
+                    <div className="flex w-4/5 flex-col gap-2.5 rounded-2xl border border-outline/30 bg-surface/40 px-4 py-3.5">
+                      <div className="h-3.5 w-3/4 animate-pulse rounded bg-foreground/15"/>
+                      <div className="h-3.5 w-full animate-pulse rounded bg-foreground/10"/>
+                      <div className="h-3.5 w-5/6 animate-pulse rounded bg-foreground/10"/>
+                    </div>
+                    <div className="flex items-center gap-2 text-xs text-foreground-subtle">
+                      <span className="inline-block size-2 animate-pulse rounded-full bg-brand"/>
+                      <span>正在载入对话上下文…</span>
+                    </div>
                   </div>) : null} centerEmptyStateWithDock={isDraft && !showingWorktreePreparation} summaryPanelLayout={statusPanelLayout} conversationFindQuery={!isDraft && focused ? conversationFindQuery : ""} conversationFindActiveIndex={!isDraft && focused ? conversationFindActiveIndex : -1} conversationFindNavigationRequestId={!isDraft && focused ? conversationFindNavigationRequestId : 0} onConversationFindMatchStateChange={!isDraft && focused ? onConversationFindMatchStateChange : undefined} searchResultHighlightRequest={isDraft ? null : searchResultHighlightRequest} onSearchResultHighlightDone={onSearchResultHighlightDone} sessionPhase={isDraft ? undefined : snapshot?.control.phase} shareSelection={shareActive && shareInSelectionStage && shareDraft?.view === "timeline" && sessionId
                 ? {
                     eligibleRowIds: eligibleShareRowIds,

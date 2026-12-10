@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import type { KeyboardEvent, MouseEvent } from "react";
 import { useDraggable, useDroppable } from "@dnd-kit/core";
 import type { UniqueIdentifier } from "@dnd-kit/core";
@@ -28,6 +28,8 @@ import { useOptionalTabStore } from "@/store/TabStoreProvider.js";
 import { isWorkspaceReadOnly } from "@/store/tabStore.js";
 import { TaskTitleOverflowText } from "@/components/TaskTitleOverflowText.js";
 import { WorktreeBadge } from "@/worktree/WorktreeBadge.js";
+import { deriveChineseTaskTopic } from "@/lib/chineseTaskTopic.js";
+import { prewarmWorkspaceSession } from "@/v4/workspaceConnectionRegistry.js";
 function GroupedTaskRowComponent({ task, currentGroupId, groups, remoteSessionId, activeWorkspacePath, activeWorkspaceIdentity, activeTaskId, workspaceLabel, onSelectTask, onCloseTask, onOpenFileTree, onMoveTaskToGroup, onMoveTaskToTop, onStartRenameTask, onArchiveTask, onMarkTaskAsUnread, dragId, dragging, dragOverlay, tooltipsDisabled, }: {
     task: LCodeTaskMeta;
     currentGroupId?: string;
@@ -75,6 +77,18 @@ function GroupedTaskRowComponent({ task, currentGroupId, groups, remoteSessionId
     const leadingIndicator = deriveTaskLeadingIndicator(task, taskActivity);
     const taskTitle = task.title ||
         intl.formatMessage({ id: task.forkedFromTaskId ? "taskList.forkedUntitled" : "taskList.untitled", });
+    const topicTheme = useMemo(() => deriveChineseTaskTopic(task.title), [task.title]);
+    const displayTaskTitle = task.title ? topicTheme.displayTitle : taskTitle;
+    useEffect(() => {
+        if (dragOverlay || leadingIndicator !== "loading") {
+            return;
+        }
+        prewarmWorkspaceSession({
+            workspacePath: task.workspacePath,
+            ...(task.workspaceIdentity ? { workspaceIdentity: task.workspaceIdentity } : {}),
+            ...(remoteSessionId ? { remoteSessionId } : {}),
+        }, task.taskId);
+    }, [dragOverlay, leadingIndicator, remoteSessionId, task.taskId, task.workspaceIdentity, task.workspacePath]);
     const taskChangeParts = formatGroupedTaskHoverChangeParts(getTaskChangeSummary(task));
     const taskTimeLabel = formatTaskRelativeTime(task.updatedAt, intl);
     const isTaskCron = isCronTask(task);
@@ -99,9 +113,12 @@ function GroupedTaskRowComponent({ task, currentGroupId, groups, remoteSessionId
             : "cursor-pointer", isActive ? "bg-selected" : canShowHoverActions && "hover:bg-surface-hover", dragging && "opacity-0")}>
       <span className={TASK_GROUP_ROW_LINE_CLASS}>
         <WorktreeBadge bindingId={task.executionBindingId}/>
+        <span data-task-topic-tag={topicTheme.tag} className={cn("inline-flex h-4 shrink-0 items-center rounded px-1 text-[10px] font-medium leading-none tracking-tight", topicTheme.badgeClassName)}>
+          {topicTheme.tag}
+        </span>
         <TaskTitleOverflowText as="span" className="text-foreground" title={dragOverlay ? undefined : taskTitle}>
           
-          {taskTitle}
+          {displayTaskTitle}
         </TaskTitleOverflowText>
         <span className="ml-auto flex shrink-0 items-center gap-1.5 text-ui-sm text-foreground-subtle">
           {task.pendingInteraction ? (<TaskInteractionBadge interaction={task.pendingInteraction} formatMessage={(id) => intl.formatMessage({ id })} onSnoozeCountdown={dragOverlay ? undefined : snoozeInteractionAutoResolution}/>) : taskAttentionDisplay ? (<Badge className={cn("h-5 border-transparent bg-success/14 px-2 text-ui-base font-medium text-success dark:bg-success/18", canShowHoverActions && "group-hover/task-row:hidden")}>
@@ -213,16 +230,26 @@ function GroupedTaskRowComponent({ task, currentGroupId, groups, remoteSessionId
     const shouldMountHoverActions = !task.pendingInteraction &&
         (taskRowHovered || taskRowFocusWithin || isHoverNone || isMobileActive);
     const shouldSuppressTaskMetadata = taskRowHovered || taskRowFocusWithin;
-    const interactiveTaskRow = (<div ref={setTaskRowRef} {...draggable.attributes} {...draggable.listeners} role="button" tabIndex={0} onClick={handleSelect} onKeyDown={handleKeyDown} onMouseEnter={() => setTaskRowHovered(true)} onMouseLeave={() => setTaskRowHovered(false)} onFocusCapture={() => setTaskRowFocusWithin(true)} onBlurCapture={(event) => {
+    const interactiveTaskRow = (<div ref={setTaskRowRef} {...draggable.attributes} {...draggable.listeners} role="button" tabIndex={0} onClick={handleSelect} onKeyDown={handleKeyDown} onMouseEnter={() => {
+            setTaskRowHovered(true);
+            prewarmWorkspaceSession({
+                workspacePath: task.workspacePath,
+                ...(task.workspaceIdentity ? { workspaceIdentity: task.workspaceIdentity } : {}),
+                ...(remoteSessionId ? { remoteSessionId } : {}),
+            }, task.taskId);
+        }} onMouseLeave={() => setTaskRowHovered(false)} onFocusCapture={() => setTaskRowFocusWithin(true)} onBlurCapture={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
                 setTaskRowFocusWithin(false);
             }
         }} data-grouped-task-key={groupedTaskDomKey} data-mobile-active-task={isMobileActive ? "true" : undefined} className={cn("group/task-row", TASK_GROUP_ROW_CLASS, "cursor-pointer", isActive ? "bg-selected" : "hover:bg-surface-hover", dragging && "opacity-0")}>
       <span className={TASK_GROUP_ROW_LINE_CLASS}>
         <WorktreeBadge bindingId={task.executionBindingId}/>
+        <span data-task-topic-tag={topicTheme.tag} className={cn("inline-flex h-4 shrink-0 items-center rounded px-1 text-[10px] font-medium leading-none tracking-tight", topicTheme.badgeClassName)}>
+          {topicTheme.tag}
+        </span>
         <TaskTitleOverflowText as="span" className="text-foreground" title={taskTitle}>
           
-          {taskTitle}
+          {displayTaskTitle}
         </TaskTitleOverflowText>
         <span className="ml-auto flex shrink-0 items-center gap-1.5 text-ui-sm text-foreground-subtle">
           {task.pendingInteraction ? (<TaskInteractionBadge interaction={task.pendingInteraction} formatMessage={(id) => intl.formatMessage({ id })} onSnoozeCountdown={snoozeInteractionAutoResolution}/>) : taskAttentionDisplay && !shouldSuppressTaskMetadata ? (<Badge className="h-5 border-transparent bg-success/14 px-2 text-ui-base font-medium text-success dark:bg-success/18">

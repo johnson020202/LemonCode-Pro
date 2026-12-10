@@ -15,6 +15,7 @@ import { TaskRenameDialog } from "@/TaskRenameDialog.js";
 import { compareLCodeTaskListItems } from "@/lib/taskListOrdering.js";
 import { logger } from "@/logger.js";
 import { ControlHintTooltip } from "@/ControlHintTooltip.js";
+import { prewarmWorkspaceSession } from "@/v4/workspaceConnectionRegistry.js";
 export { deriveTaskLeadingIndicator } from "@/lib/taskListItemPresentation.js";
 const EMPTY_PINNED_TASKS: LCodeTaskMeta[] = [];
 export const TaskList = memo(function TaskList({ workspacePath, remoteSessionId, workspaceIdentity, tasks, pinnedTasks = EMPTY_PINNED_TASKS, activeTaskId, sortBy = "manual", isWorkspaceActive = true, onSelectTask, showCreateButton = true, showFooter = true, showEmptyState = true, loading: inputLoading, hasMore = false, onShowMore, onRenameTask, onSetTaskPinned, onArchiveTask, onSetTaskUnread, readOnlyReason, }: {
@@ -211,6 +212,24 @@ export const TaskList = memo(function TaskList({ workspacePath, remoteSessionId,
             : [...tasks].sort((left, right) => compareLCodeTaskListItems(left, right, sortBy));
         return orderedTasks;
     }, [sortBy, tasks]);
+    // 自动错峰预热侧边栏前 8 个最近任务：点击切换时直接从 RAM 暖缓存 0ms 瞬时渲染，彻底杜绝冷会话白屏。
+    const prewarmTaskIdsKey = useMemo(() => visibleSourceTasks.slice(0, 8).map((task) => task.taskId).join(","), [visibleSourceTasks]);
+    useEffect(() => {
+        if (!workspacePath || !prewarmTaskIdsKey) {
+            return undefined;
+        }
+        const ids = prewarmTaskIdsKey.split(",").filter(Boolean);
+        const timers = ids.map((taskId, index) => window.setTimeout(() => {
+            prewarmWorkspaceSession({
+                workspacePath,
+                ...(workspaceIdentity ? { workspaceIdentity } : {}),
+                ...(remoteSessionId ? { remoteSessionId } : {}),
+            }, taskId);
+        }, 300 + index * 120));
+        return () => {
+            timers.forEach((id) => window.clearTimeout(id));
+        };
+    }, [prewarmTaskIdsKey, remoteSessionId, workspaceIdentity, workspacePath]);
     useEffect(() => {
         if (!pendingArchiveTaskId) {
             return;

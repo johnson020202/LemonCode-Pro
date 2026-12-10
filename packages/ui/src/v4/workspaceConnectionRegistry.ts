@@ -176,3 +176,13 @@ export function acquireWorkspaceConnection(scope: WorkspaceConnectionScope, agen
         },
     };
 }
+/** 侧边栏悬停或后台运行任务自动预热：零新建连接，复用既有工作区 SessionDataLayer 暖缓存。 */
+export function prewarmWorkspaceSession(scope: WorkspaceConnectionScope, sessionId: string): void {
+    if (!sessionId || !scope.workspacePath)
+        return;
+    const key = buildWorkspaceConnectionKey(scope);
+    const entry = registry.get(key);
+    if (!entry || entry.stale)
+        return;
+    entry.layer.prewarm(sessionId);
+}

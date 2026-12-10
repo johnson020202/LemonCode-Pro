@@ -135,10 +135,7 @@ function extractRoomIdFromWsUrl(wsUrl: string): string {
   }
 }
 
-function resolveAdaptiveWsUrl(roomId: string, pathWithQuery: string): string {
-  const candidates = getCandidateWsOrigins();
-  const idx = (preferredWsOriginIndex.get(roomId) ?? 0) % candidates.length;
-  const base = candidates[idx];
+function resolveCandidateWsUrl(base: string, pathWithQuery: string): string {
   if (base === ANDROID_LOCAL_TURBO_WAN_PROXY && typeof window !== "undefined") {
     let chosenRelay = DEFAULT_ALIYUN_BGP_RELAY;
     try {
@@ -151,6 +148,31 @@ function resolveAdaptiveWsUrl(roomId: string, pathWithQuery: string): string {
     return `${base}${pathWithQuery}${sep}relay=${encodeURIComponent(chosenRelay)}`;
   }
   return `${base}${pathWithQuery}`;
+}
+
+function resolveAdaptiveWsUrl(roomId: string, pathWithQuery: string): string {
+  const candidates = getCandidateWsOrigins();
+  const idx = (preferredWsOriginIndex.get(roomId) ?? 0) % candidates.length;
+  return resolveCandidateWsUrl(candidates[idx], pathWithQuery);
+}
+
+function buildDataSocketCandidateUrls(roomId: string, deviceCredential: string, allowResume = true): Array<{ idx: number; url: string }> {
+  const sessionKey = getOrCreateSessionKey(roomId);
+  const lastSeq = allowResume ? getRoomLastRxSeq(roomId) : 0;
+  const pathWithQuery = `/ws?roomId=${encodeURIComponent(roomId)}&auth=${encodeURIComponent(deviceCredential)}&session=${encodeURIComponent(sessionKey)}&lastRxSeq=${lastSeq}`;
+  const candidates = getCandidateWsOrigins();
+  const preferred = (preferredWsOriginIndex.get(roomId) ?? 0) % Math.max(1, candidates.length);
+  const ordered: Array<{ idx: number; url: string }> = [];
+  const seen = new Set<string>();
+  for (let offset = 0; offset < candidates.length; offset += 1) {
+    const idx = (preferred + offset) % candidates.length;
+    const url = resolveCandidateWsUrl(candidates[idx], pathWithQuery);
+    if (!seen.has(url)) {
+      seen.add(url);
+      ordered.push({ idx, url });
+    }
+  }
+  return ordered;
 }
 export function buildPairingSocketUrl(roomId: string, capability: string): string {
   return resolveAdaptiveWsUrl(
@@ -261,13 +283,21 @@ export async function openPairingSocket(url: string, onOpen: () => void): Promis
   }
   return lastOutcome;
 }
-const HEARTBEAT_INTERVAL_MS = 30_000;
-const BRIDGE_OPEN_TIMEOUT_MS = 15_000;
-export const BRIDGE_INBOUND_TIMEOUT_MS = 45_000;
-export const BRIDGE_PROBE_TIMEOUT_MS = 4_000;
+const HEARTBEAT_INTERVAL_MS = 20_000;
+const BRIDGE_OPEN_TIMEOUT_MS = 7_500;
+export const BRIDGE_INBOUND_TIMEOUT_MS = 35_000;
+export const BRIDGE_PROBE_TIMEOUT_MS = 3_000;
+/** 后台冻结/息屏醒来时用的极速探活窗口：1.0s 无回声立即重连，4096 帧环形续传保证零丢帧。 */
+export const BRIDGE_WAKE_PROBE_TIMEOUT_MS = 1_000;
 let activeBridgeHeartbeat: (() => void) | null = null;
+let activeBridgeFastWake: (() => void) | null = null;
+let activeBridgeForceReconnect: (() => void) | null = null;
 export function probeRemoteBridgeNow(): void {
-  activeBridgeHeartbeat?.();
+  (activeBridgeFastWake ?? activeBridgeHeartbeat)?.();
+}
+/** 页面从长时间后台恢复时调用：立即断开当前 socket 并让 MirrorSessionGate 走重连+续传。 */
+export function forceRemoteBridgeReconnectNow(): void {
+  activeBridgeForceReconnect?.();
 }
 if (typeof window !== "undefined") {
   const bridgeWindow = window as { __lcodeRemotePingTick?: () => void; __lcodeRemoteWakeProbe?: () => void; __lcodeNativeBridgeProbeActive?: boolean; };
@@ -288,9 +318,15 @@ export function connectBridgedDataSocket(
   url: string,
   onDisconnected?: (closeKey: PairingFailureKey) => void,
   existingServices?: MobileDataServices,
+  options?: { signal?: AbortSignal; timeoutMs?: number; skipOriginRotation?: boolean; claimWinner?: () => boolean },
 ): Promise<MobileDataServices> {
   return new Promise((resolve, reject) => {
     const roomId = extractRoomIdFromWsUrl(url);
+    const signal = options?.signal;
+    if (signal?.aborted) {
+      reject(new MobileBridgeError("network", "aborted"));
+      return;
+    }
     let settled = false;
     let connected = false;
     let disconnectNotified = false;
@@ -298,9 +334,18 @@ export function connectBridgedDataSocket(
     let probeTimeout: ReturnType<typeof setTimeout> | undefined;
     let socket: WebSocket | undefined;
     let ownedPing: (() => void) | null = null;
+    let ownedFastWake: (() => void) | null = null;
+    let ownedForceReconnect: (() => void) | null = null;
     let lastInboundAt = Date.now();
     let bridgeOpened = false;
+    const onAbort = () => {
+      if (!connected) {
+        fail("network", "aborted");
+      }
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
     const stopHeartbeat = () => {
+      signal?.removeEventListener("abort", onAbort);
       if (heartbeat !== undefined) {
         clearTimeout(heartbeat);
         heartbeat = undefined;
@@ -312,7 +357,15 @@ export function connectBridgedDataSocket(
       if (ownedPing !== null && activeBridgeHeartbeat === ownedPing) {
         activeBridgeHeartbeat = null;
       }
+      if (ownedFastWake !== null && activeBridgeFastWake === ownedFastWake) {
+        activeBridgeFastWake = null;
+      }
+      if (ownedForceReconnect !== null && activeBridgeForceReconnect === ownedForceReconnect) {
+        activeBridgeForceReconnect = null;
+      }
       ownedPing = null;
+      ownedFastWake = null;
+      ownedForceReconnect = null;
     };
     const notifyDisconnected = (key: PairingFailureKey) => {
       if (!connected || disconnectNotified) return;
@@ -331,13 +384,13 @@ export function connectBridgedDataSocket(
       } catch {
       }
       if (!connected) {
-        if (key === "network" || key === "bridge-timeout" || key === "heartbeat") {
+        if (!options?.skipOriginRotation && (key === "network" || key === "bridge-timeout" || key === "heartbeat")) {
           rotateWsOriginOnFailure(roomId);
         }
         reject(new MobileBridgeError(key, detail));
       }
     };
-    const bridgeTimeout = setTimeout(() => fail("bridge-timeout"), BRIDGE_OPEN_TIMEOUT_MS);
+    const bridgeTimeout = setTimeout(() => fail("bridge-timeout"), options?.timeoutMs ?? BRIDGE_OPEN_TIMEOUT_MS);
     let ws: WebSocket;
     try {
       ws = new WebSocket(url);
@@ -355,13 +408,18 @@ export function connectBridgedDataSocket(
       } catch {
       }
     };
-    const armProbeDeadline = () => {
+    const armProbeDeadline = (timeoutMs: number = BRIDGE_PROBE_TIMEOUT_MS) => {
       if (probeTimeout !== undefined) clearTimeout(probeTimeout);
-      probeTimeout = setTimeout(() => fail("heartbeat"), BRIDGE_PROBE_TIMEOUT_MS);
+      probeTimeout = setTimeout(() => fail("heartbeat"), timeoutMs);
     };
-    const probe = () => {
+    const probe = (fast = false) => {
+      if (ws.readyState !== WebSocket.OPEN) {
+        // 后台冻结/息屏后 socket 已被系统回收：无需等待回声，立即判死走重连+环形续传。
+        fail("network");
+        return;
+      }
       sendPing();
-      armProbeDeadline();
+      armProbeDeadline(fast ? BRIDGE_WAKE_PROBE_TIMEOUT_MS : BRIDGE_PROBE_TIMEOUT_MS);
     };
     const armLivenessDeadline = () => {
       if (heartbeat !== undefined) clearTimeout(heartbeat);
@@ -369,7 +427,10 @@ export function connectBridgedDataSocket(
       const timeoutAt = lastInboundAt + BRIDGE_INBOUND_TIMEOUT_MS;
       const delay = Math.max(250, Math.min(nextPingAt, timeoutAt) - Date.now());
       heartbeat = setTimeout(() => {
-        if (ws.readyState !== WebSocket.OPEN) return;
+        if (ws.readyState !== WebSocket.OPEN) {
+          fail("network");
+          return;
+        }
         if (bridgeOpened && Date.now() - lastInboundAt >= BRIDGE_INBOUND_TIMEOUT_MS) {
           if (probeTimeout === undefined) {
             probe();
@@ -385,8 +446,12 @@ export function connectBridgedDataSocket(
     ws.addEventListener("open", () => {
       lastInboundAt = Date.now();
       armLivenessDeadline();
-      ownedPing = probe;
-      activeBridgeHeartbeat = probe;
+      ownedPing = () => probe(false);
+      ownedFastWake = () => probe(true);
+      ownedForceReconnect = () => fail("heartbeat");
+      activeBridgeHeartbeat = ownedPing;
+      activeBridgeFastWake = ownedFastWake;
+      activeBridgeForceReconnect = ownedForceReconnect;
     });
     ws.addEventListener("error", () => {
       if (!settled) {
@@ -414,6 +479,10 @@ export function connectBridgedDataSocket(
           lastRxSeqByRoom.set(roomId, frame.seq);
         } else if (frame?.type === "bridge.open" && !bridgeOpened) {
           bridgeOpened = true;
+          if (options?.claimWinner && !options.claimWinner()) {
+            fail("network", "lost-race");
+            return;
+          }
           if (typeof frame.defaultWorkspacePath === "string" && frame.defaultWorkspacePath.trim()) {
             const wsPath = frame.defaultWorkspacePath.trim();
             if (typeof window !== "undefined") {
@@ -433,12 +502,155 @@ export function connectBridgedDataSocket(
           if (!settled) {
             settled = true;
             connected = true;
+            signal?.removeEventListener("abort", onAbort);
             clearTimeout(bridgeTimeout);
             resolve(services);
           }
         }
       }
       armLivenessDeadline();
+    });
+  });
+}
+
+let raceAttemptCounter = 0;
+
+/**
+ * RFC 8305 Staggered Happy-Eyeballs 多路径并行抢连：
+ * - 首选链路 t=0ms 携带原 sessionKey + lastRxSeq 发起 0ms 环形续传；
+ * - 备选链路（直连阿里云 BGP / 局域网 / 全球兜底）分别在 t=220ms、t=450ms 使用独立 sessionKey 并行抢连，
+ *   绝不抢占主链路环形会话，同时彻底杜绝死链路 10s 串行卡顿；
+ * - 谁先到达 `bridge.open` 并通过 `claimWinner()` 抢占成功即胜出，立即中止并关闭其余候选链路。
+ */
+export function connectBridgedDataSocketRace(
+  roomId: string,
+  deviceCredential: string,
+  allowResume: boolean,
+  onDisconnected?: (closeKey: PairingFailureKey) => void,
+  existingServices?: MobileDataServices,
+  outerSignal?: AbortSignal,
+): Promise<MobileDataServices> {
+  const baseCandidates = buildDataSocketCandidateUrls(roomId, deviceCredential, allowResume).slice(0, 3);
+  if (baseCandidates.length <= 1) {
+    return connectBridgedDataSocket(
+      baseCandidates[0]?.url ?? buildDataSocketUrl(roomId, deviceCredential, allowResume),
+      onDisconnected,
+      existingServices,
+      { signal: outerSignal },
+    );
+  }
+
+  const raceNonce = ++raceAttemptCounter;
+  const candidates = baseCandidates.map((cand, i) => {
+    if (i === 0) return cand;
+    // Give staggered backup candidates an isolated sessionKey with lastRxSeq=0 so they never collide
+    // with or hijack candidate 0's resumable ring buffer on the desktop SyncHub.
+    try {
+      const u = new URL(cand.url);
+      const origSess = u.searchParams.get("session") ?? getOrCreateSessionKey(roomId);
+      u.searchParams.set("session", `${origSess}-b${raceNonce}-${i}`);
+      u.searchParams.set("lastRxSeq", "0");
+      return { idx: cand.idx, url: u.toString() };
+    } catch {
+      return cand;
+    }
+  });
+
+  return new Promise((resolve, reject) => {
+    if (outerSignal?.aborted) {
+      reject(new MobileBridgeError("network", "aborted"));
+      return;
+    }
+    const controllers = candidates.map(() => new AbortController());
+    const staggerTimers: Array<ReturnType<typeof setTimeout>> = [];
+    let winnerIdx = -1;
+    let remaining = candidates.length;
+    let lastError: MobileBridgeError = new MobileBridgeError("network");
+
+    const cleanupAll = (exceptIndex = -1) => {
+      for (const t of staggerTimers) clearTimeout(t);
+      staggerTimers.length = 0;
+      controllers.forEach((ctrl, i) => {
+        if (i !== exceptIndex && !ctrl.signal.aborted) {
+          ctrl.abort();
+        }
+      });
+    };
+
+    const onOuterAbort = () => {
+      cleanupAll(-1);
+      if (winnerIdx === -1) {
+        winnerIdx = -2;
+        reject(new MobileBridgeError("network", "aborted"));
+      }
+    };
+    outerSignal?.addEventListener("abort", onOuterAbort, { once: true });
+
+    const launchCandidate = (i: number) => {
+      if (winnerIdx !== -1 || outerSignal?.aborted) return;
+      const cand = candidates[i];
+      connectBridgedDataSocket(
+        cand.url,
+        (closeKey) => {
+          if (winnerIdx === i) {
+            onDisconnected?.(closeKey);
+          }
+        },
+        i === 0 ? existingServices : undefined,
+        {
+          signal: controllers[i].signal,
+          timeoutMs: BRIDGE_OPEN_TIMEOUT_MS,
+          skipOriginRotation: true,
+          claimWinner: () => {
+            if (winnerIdx !== -1 || outerSignal?.aborted) return false;
+            winnerIdx = i;
+            outerSignal?.removeEventListener("abort", onOuterAbort);
+            preferredWsOriginIndex.set(roomId, cand.idx);
+            if (i > 0) {
+              // Promote the winning backup candidate's sessionKey as the room's active sessionKey
+              try {
+                const winSess = new URL(cand.url).searchParams.get("session");
+                if (winSess) sessionKeyByRoom.set(roomId, winSess);
+              } catch {}
+            }
+            cleanupAll(i);
+            return true;
+          },
+        },
+      )
+        .then((services) => {
+          if (winnerIdx !== i) {
+            if (services !== existingServices) {
+              try { services.dispose?.(new Error("Lost parallel reconnect race")); } catch {}
+            }
+            return;
+          }
+          resolve(services);
+        })
+        .catch((err) => {
+          const bridgeErr =
+            err instanceof MobileBridgeError ? err : new MobileBridgeError("network", String(err));
+          if (bridgeErr.key === "auth" || bridgeErr.key === "revoked" || lastError.key === "network") {
+            lastError = bridgeErr;
+          }
+          remaining -= 1;
+          if (remaining === 0 && winnerIdx === -1) {
+            outerSignal?.removeEventListener("abort", onOuterAbort);
+            cleanupAll(-1);
+            rotateWsOriginOnFailure(roomId);
+            reject(lastError);
+          }
+        });
+    };
+
+    const STAGGER_MS = [0, 220, 450];
+    candidates.forEach((_cand, i) => {
+      const delay = STAGGER_MS[i] ?? 450;
+      if (delay === 0) {
+        launchCandidate(i);
+      } else {
+        staggerTimers.push(setTimeout(() => launchCandidate(i), delay));
+      }
     });
   });
 }

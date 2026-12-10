@@ -196,7 +196,13 @@ export class ConversationProjectionStore {
   constructor(
     readonly topic: string,
     private readonly transport: ConversationTransport,
+    initialSnapshot?: ConversationSnapshot | null,
   ) {
+    // 暖缓存命中时先渲染上次的快照，再由 subscribe(base) 增量续传；
+    // 切换会话不再经历 “snapshot=null 的白屏窗口”。
+    if (initialSnapshot) {
+      this.state = { ...INITIAL_STATE, snapshot: initialSnapshot };
+    }
     liveProjectionStores.add(this);
     this.offAssemblyFault = transport.onAssemblyFault((fault) => {
       if (fault.topic === this.topic) {

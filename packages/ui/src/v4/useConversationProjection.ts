@@ -1,5 +1,6 @@
-import { useSyncExternalStore } from "react";
-import type { ConversationStoreState } from "@/v4/conversationProjectionStore.js";
+import { useMemo, useSyncExternalStore } from "react";
+import type { ConversationSnapshot } from "@lcode/shared/lcode-protocol-v4";
+import type { ConversationProjectionStore, ConversationStoreState } from "@/v4/conversationProjectionStore.js";
 import type { SessionLease } from "@/v4/sessionDataLayer.js";
 const CLOSED_STATE: ConversationStoreState = {
     status: "closed",
@@ -13,7 +14,21 @@ const CLOSED_STATE: ConversationStoreState = {
     plansLoading: false,
     turnNavigatorDirectoryRevision: 0,
 };
-export function useConversationProjection(lease: SessionLease | null): ConversationStoreState {
-    const store = lease?.store ?? null;
-    return useSyncExternalStore((listener) => store?.subscribe(listener) ?? (() => { }), () => store?.getState() ?? CLOSED_STATE, () => CLOSED_STATE);
+export function useConversationProjection(
+    lease: SessionLease | null,
+    fallbackStore?: ConversationProjectionStore | null,
+    fallbackSnapshot?: ConversationSnapshot | null,
+): ConversationStoreState {
+    const store = lease?.store ?? fallbackStore ?? null;
+    const rawState = useSyncExternalStore(
+        (listener) => store?.subscribe(listener) ?? (() => { }),
+        () => store?.getState() ?? CLOSED_STATE,
+        () => CLOSED_STATE,
+    );
+    return useMemo(() => {
+        if (rawState.snapshot || !fallbackSnapshot) {
+            return rawState;
+        }
+        return { ...rawState, snapshot: fallbackSnapshot };
+    }, [rawState, fallbackSnapshot]);
 }

@@ -77,7 +77,7 @@ public final class MainActivity extends Activity {
     private static final int MAX_UPLOAD_FILES = 32;
     private static final int MAX_MIME_TYPES = 32;
     private static final String PROBE_SCRIPT =
-            "window.__lcodeRemoteWakeProbe&&window.__lcodeRemoteWakeProbe()";
+            "window.__lcodeRemoteForceRecover?window.__lcodeRemoteForceRecover():(window.__lcodeRemoteWakeProbe&&window.__lcodeRemoteWakeProbe())";
     private static final String LOCAL_WAKE_SCRIPT =
             "window.__lcodeLocalWakeProbe&&window.__lcodeLocalWakeProbe()";
     /** 旧 Worker 的兼容看门狗；静态复用，避免每次导航重复拼接整段脚本。 */
@@ -1679,9 +1679,12 @@ public final class MainActivity extends Activity {
         }
         WebView view = webView;
         if (view != null && mirrorSessionHost != null) {
-            // 唤醒冻结的 WebView 定时器并立即触发毫秒级 4096 帧环形重放探活。
+            // 唤醒冻结的 WebView 定时器，确保本机 Rust WAN 代理在线并立即触发多路径并行抢连恢复。
             view.onResume();
             view.resumeTimers();
+            new Thread(() -> {
+                try { AndroidRuntime.startTurboOnly(this); } catch (Exception ignored) {}
+            }, "lcode-turbo-resume").start();
             view.evaluateJavascript(PROBE_SCRIPT, null);
         } else if (view != null) {
             view.onResume();

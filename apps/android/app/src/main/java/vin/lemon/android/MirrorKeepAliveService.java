@@ -37,8 +37,12 @@ public final class MirrorKeepAliveService extends Service {
     private static final int NOTIFICATION_ID = 41721;
     private static final String ACTION_ALARM_TICK = "vin.lemon.android.KEEPALIVE_TICK";
     private static final int ALARM_REQUEST_CODE = 41722;
-    /** 亮屏切后台时低频探活间隔（45s）；息屏零唤醒、零持锁，亮屏由 4096 帧环形缓冲 0ms 瞬时无损续传。 */
-    private static final long TICK_INTERVAL_MS = 45_000L;
+    /**
+     * 亮屏后台时的原生探活间隔（20s）。协议要求 30s 心跳 / 45s 入站超时；
+     * 原 45s 与超时窗口重合，边界抖动会被误判为心跳失败并在后台反复重连。
+     * 20s 有充足余量，且不持 WakeLock，耗电可忽略。
+     */
+    private static final long TICK_INTERVAL_MS = 20_000L;
     private static final int NOTIFICATION_ACCENT_COLOR = 0xFF10B981;
     /** 连续丢失目标 WebView 的容忍拍数，超限自动停止空转服务。 */
     private static final int MAX_IDLE_TICKS = 4;

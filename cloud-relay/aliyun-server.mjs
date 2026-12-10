@@ -53,12 +53,14 @@ function sanitizeCloseCode(code) {
  * @property {string | null} hostToken
  * @property {import('ws').WebSocket | null} hostCtlWs
  * @property {Set<(ok: boolean) => void>} hostWaiters
+ * @property {Array<import('ws').WebSocket>} standbyBridges
  * @property {Map<string, { mobileWs: import('ws').WebSocket, earlyFrames: Array<{ data: Buffer | string, isBinary: boolean }>, timer: NodeJS.Timeout, bridged: boolean }>} pendingBridges
  * @property {number} updatedAt
  */
 
 /** @type {Map<string, RoomState>} */
 const rooms = new Map();
+const TARGET_STANDBY_POOL = 2;
 
 function getOrCreateRoom(roomId) {
   let room = rooms.get(roomId);
@@ -67,6 +69,7 @@ function getOrCreateRoom(roomId) {
       hostToken: null,
       hostCtlWs: null,
       hostWaiters: new Set(),
+      standbyBridges: [],
       pendingBridges: new Map(),
       updatedAt: Date.now(),
     };
@@ -74,6 +77,17 @@ function getOrCreateRoom(roomId) {
   }
   room.updatedAt = Date.now();
   return room;
+}
+
+function requestStandbyReplenish(room) {
+  if (!room.hostCtlWs || room.hostCtlWs.readyState !== WebSocket.OPEN) return;
+  room.standbyBridges = room.standbyBridges.filter((ws) => ws && ws.readyState === WebSocket.OPEN);
+  const needed = Math.max(0, TARGET_STANDBY_POOL - room.standbyBridges.length);
+  if (needed > 0) {
+    try {
+      room.hostCtlWs.send(JSON.stringify({ type: "replenish_standby", needed }));
+    } catch {}
+  }
 }
 
 // Garbage-collect idle rooms > 24h
@@ -200,7 +214,7 @@ function handleHttpRequest(req, res) {
     const body = JSON.stringify({
       ok: true,
       engine: "lemoncode-aliyun-cn-relay",
-      version: "6.4.0",
+      version: "6.6.0",
       mode: "domestic-bgp-5g-low-latency",
       region: "cn-hangzhou",
       activeRooms: rooms.size,
@@ -219,11 +233,13 @@ function handleHttpRequest(req, res) {
     }
     const room = rooms.get(roomId);
     const hostOnline = Boolean(room?.hostCtlWs && room.hostCtlWs.readyState === WebSocket.OPEN);
+    const standbyCount = room ? room.standbyBridges.filter((w) => w.readyState === WebSocket.OPEN).length : 0;
     res.writeHead(200, { "Content-Type": "application/json", ...CORS_HEADERS });
     res.end(
       JSON.stringify({
         ok: true,
         hostOnline,
+        standbyCount,
         pendingCount: room ? room.pendingBridges.size : 0,
       }),
     );
@@ -241,11 +257,50 @@ const wss = new WebSocketServer({
 
 function attachUpgradeHandler(server) {
   server.on("connection", (socket) => {
-    try { socket.setNoDelay(true); } catch {}
+    try { socket.setNoDelay(true); socket.setKeepAlive(true, 10000); } catch {}
   });
   server.on("secureConnection", (tlsSocket) => {
-    try { tlsSocket.setNoDelay(true); } catch {}
+    try { tlsSocket.setNoDelay(true); tlsSocket.setKeepAlive(true, 10000); } catch {}
   });
+
+  // Server-side zombie host tunnel watchdog + standby pool keepalive:
+  // proactively evict half-open TCP sockets within ~26s and keep 2 pre-warmed bridge sockets hot!
+  setInterval(() => {
+    const now = Date.now();
+    for (const [, room] of rooms) {
+      const ws = room.hostCtlWs;
+      if (ws) {
+        if (ws.readyState !== WebSocket.OPEN) {
+          room.hostCtlWs = null;
+        } else {
+          const lastSeen = typeof ws.__lastSeen === "number" ? ws.__lastSeen : now;
+          if (now - lastSeen > 26_000) {
+            room.hostCtlWs = null;
+            try { ws.terminate(); } catch {}
+          } else {
+            try { ws.ping(); } catch {}
+          }
+        }
+      }
+      if (room.standbyBridges.length > 0) {
+        const aliveStandby = [];
+        for (const sw of room.standbyBridges) {
+          if (!sw || sw.readyState !== WebSocket.OPEN) continue;
+          const lastSeen = typeof sw.__lastSeen === "number" ? sw.__lastSeen : now;
+          if (now - lastSeen > 26_000) {
+            try { sw.terminate(); } catch {}
+            continue;
+          }
+          try { sw.ping(); } catch {}
+          aliveStandby.push(sw);
+        }
+        room.standbyBridges = aliveStandby;
+      }
+      if (room.hostCtlWs && room.hostCtlWs.readyState === WebSocket.OPEN && room.standbyBridges.length < TARGET_STANDBY_POOL) {
+        requestStandbyReplenish(room);
+      }
+    }
+  }, 12_000).unref();
 
   server.on("upgrade", (req, socket, head) => {
     try { socket.setNoDelay(true); } catch {}
@@ -289,15 +344,20 @@ function attachUpgradeHandler(server) {
         if (room.hostCtlWs && room.hostCtlWs !== hostWs) {
           try { room.hostCtlWs.close(1000, "Superseded by newer host tunnel"); } catch {}
         }
+        hostWs.__lastSeen = Date.now();
         room.hostCtlWs = hostWs;
         for (const waiter of room.hostWaiters) {
           try { waiter(true); } catch {}
         }
         room.hostWaiters.clear();
 
-        hostWs.send(JSON.stringify({ type: "relay.ready", roomId, region: "cn-hangzhou" }));
+        hostWs.send(JSON.stringify({ type: "relay.ready", roomId, region: "cn-hangzhou", standbyPool: TARGET_STANDBY_POOL }));
 
+        hostWs.on("pong", () => {
+          hostWs.__lastSeen = Date.now();
+        });
         hostWs.on("message", (data, isBinary) => {
+          hostWs.__lastSeen = Date.now();
           if (isBinary) return;
           try {
             const msg = JSON.parse(data.toString());
@@ -314,6 +374,44 @@ function attachUpgradeHandler(server) {
         };
         hostWs.on("close", clearHost);
         hostWs.on("error", clearHost);
+      });
+      return;
+    }
+
+    // 1b. Pre-Warmed Desktop Standby Bridge Pool (eliminates per-reconnect TCP+TLS handshake!)
+    if (pathname === "/ws/host-bridge-standby") {
+      const token = parsed.searchParams.get("hostToken") || "";
+      if (!room.hostToken || token !== room.hostToken) {
+        socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+      wss.handleUpgrade(req, socket, head, (standbyWs) => {
+        standbyWs.__lastSeen = Date.now();
+        standbyWs.__claimed = false;
+        room.standbyBridges = room.standbyBridges.filter((w) => w && w.readyState === WebSocket.OPEN);
+        while (room.standbyBridges.length >= TARGET_STANDBY_POOL + 1) {
+          const evicted = room.standbyBridges.shift();
+          try { evicted?.close(1000, "Standby pool rotated"); } catch {}
+        }
+        room.standbyBridges.push(standbyWs);
+
+        const onPong = () => {
+          standbyWs.__lastSeen = Date.now();
+        };
+        const removeFromPool = () => {
+          if (standbyWs.__claimed) return;
+          const idx = room.standbyBridges.indexOf(standbyWs);
+          if (idx !== -1) room.standbyBridges.splice(idx, 1);
+        };
+        standbyWs.__cleanupStandby = () => {
+          standbyWs.off("pong", onPong);
+          standbyWs.off("close", removeFromPool);
+          standbyWs.off("error", removeFromPool);
+        };
+        standbyWs.on("pong", onPong);
+        standbyWs.on("close", removeFromPool);
+        standbyWs.on("error", removeFromPool);
       });
       return;
     }
@@ -377,13 +475,55 @@ function attachUpgradeHandler(server) {
         const query = parsed.search.startsWith("?") ? parsed.search.slice(1) : parsed.search;
         const ua = String(req.headers["user-agent"] || "Android LemonCode 5G").slice(0, 200);
 
+        // FAST PATH: Claim a pre-warmed standby host bridge (0 TCP/TLS handshake -> 1 RTT `bridge.open`!)
+        let standbyWs = null;
+        while (room.standbyBridges.length > 0) {
+          const candidate = room.standbyBridges.shift();
+          if (candidate && candidate.readyState === WebSocket.OPEN) {
+            standbyWs = candidate;
+            break;
+          }
+        }
+        if (standbyWs) {
+          standbyWs.__claimed = true;
+          try { standbyWs.__cleanupStandby?.(); } catch {}
+          bridged = true;
+          mobileWs.off("message", onEarlyMsg);
+          try {
+            standbyWs.send(JSON.stringify({ type: "claim_bridge", kind, query, ua }));
+            for (const frame of earlyFrames) {
+              if (standbyWs.readyState === WebSocket.OPEN) {
+                standbyWs.send(frame.data, { binary: frame.isBinary });
+              }
+            }
+            earlyFrames.length = 0;
+            pipeWebSockets(standbyWs, mobileWs);
+            requestStandbyReplenish(room);
+            return;
+          } catch {
+            try { standbyWs.terminate(); } catch {}
+            // Fall through to on-demand spawn_bridge if standby send failed
+            bridged = false;
+            mobileWs.on("message", onEarlyMsg);
+          }
+        }
+
+        // FALLBACK PATH: On-demand `spawn_bridge` (safe 9s cellular handshake budget)
+        const dispatchedHostWs = room.hostCtlWs;
         const timer = setTimeout(() => {
           const p = room.pendingBridges.get(connId);
           if (p && !p.bridged) {
             room.pendingBridges.delete(connId);
+            if (dispatchedHostWs && room.hostCtlWs === dispatchedHostWs) {
+              const silenceMs = Date.now() - (typeof dispatchedHostWs.__lastSeen === "number" ? dispatchedHostWs.__lastSeen : 0);
+              if (silenceMs > 20_000) {
+                room.hostCtlWs = null;
+                try { dispatchedHostWs.terminate(); } catch {}
+              }
+            }
             try { p.mobileWs.close(4008, "Desktop bridge spawn timeout"); } catch {}
           }
-        }, 8000);
+        }, 9000);
 
         const entry = {
           mobileWs,

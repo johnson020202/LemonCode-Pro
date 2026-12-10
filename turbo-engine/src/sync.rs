@@ -322,6 +322,17 @@ pub struct ActiveRoom {
     pub pairing_url: String,
 }
 
+/// Persisted across desktop restarts: QR/镜像页在手机上保存后必须长期有效。
+/// 每次启动重新随机生成房间会让所有已加入设备永久失联（中继 4004 → “连接尚未恢复”）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedRoom {
+    room_id: String,
+    capability: String,
+    host_token: String,
+    expires_at: u64,
+}
+
 // ============================================================================
 // Persistent Resumable Session with 4096-Frame Ring Replay Buffer & 0ms Epoch
 // ============================================================================
@@ -443,8 +454,11 @@ impl SyncHub {
             last_state: RwLock::new(None),
         });
         hub.load_persisted_devices();
-        // Auto-start a ready room immediately on Desktop boot so scanning works with 0 clicks!
-        let _ = hub.start_pairing();
+        // Restore the previous room so phones that already saved the QR/mirror page keep working
+        // across desktop restarts; only create a fresh room on first boot or after explicit reset.
+        if !hub.restore_persisted_room() {
+            let _ = hub.start_pairing();
+        }
         hub
     }
 
@@ -461,6 +475,69 @@ impl SyncHub {
             return None;
         }
         Some(std::path::PathBuf::from(home).join(".lcode").join("turbo-devices.json"))
+    }
+
+    /// 稳定房间存储：按网关端口隔离，避免共存版/原版互相覆盖。
+    fn room_store_path(&self) -> Option<std::path::PathBuf> {
+        let home = std::env::var("HOME")
+            .or_else(|_| std::env::var("USERPROFILE"))
+            .ok()?;
+        if home.trim().is_empty() {
+            return None;
+        }
+        Some(
+            std::path::PathBuf::from(home)
+                .join(".lcode")
+                .join(format!("turbo-room-{}.json", self.gateway_port)),
+        )
+    }
+
+    pub fn save_persisted_room(&self) {
+        let Some(path) = self.room_store_path() else { return };
+        let Some(room) = self.active_room.read().clone() else { return };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let record = PersistedRoom {
+            room_id: room.room_id,
+            capability: room.capability,
+            host_token: room.host_token,
+            expires_at: room.expires_at,
+        };
+        if let Ok(json_str) = serde_json::to_string_pretty(&record) {
+            let _ = std::fs::write(path, json_str);
+        }
+    }
+
+    fn clear_persisted_room(&self) {
+        if let Some(path) = self.room_store_path() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// 恢复上次的房间（房间号/能力/主机令牌），并续期配对有效期。
+    pub fn restore_persisted_room(&self) -> bool {
+        let Some(path) = self.room_store_path() else { return false };
+        let Ok(raw) = std::fs::read_to_string(path) else { return false };
+        let Ok(record) = serde_json::from_str::<PersistedRoom>(&raw) else { return false };
+        if record.room_id.trim().is_empty()
+            || record.capability.trim().is_empty()
+            || record.host_token.trim().is_empty()
+        {
+            return false;
+        }
+        let ttl = *self.pairing_ttl_ms.read();
+        let expires_at = now_ms().saturating_add(ttl);
+        let pairing_url = self.build_qr_url(&record.room_id, &record.capability);
+        *self.active_room.write() = Some(ActiveRoom {
+            room_id: record.room_id,
+            capability: record.capability,
+            host_token: record.host_token,
+            expires_at,
+            pairing_url,
+        });
+        self.save_persisted_room();
+        true
     }
 
     pub fn load_persisted_devices(&self) {
@@ -610,6 +687,7 @@ impl SyncHub {
             expires_at,
             pairing_url: pairing_url.clone(),
         });
+        self.save_persisted_room();
         self.notify_room_change();
         self.broadcast_state();
         (room_id, pairing_url, expires_at)
@@ -624,6 +702,7 @@ impl SyncHub {
             dev.connected = false;
         }
         self.bridge_sessions.clear();
+        self.clear_persisted_room();
         self.notify_room_change();
         self.broadcast_state();
     }

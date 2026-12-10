@@ -33,6 +33,8 @@ import { runUserAction } from "@/lib/userActionTelemetry.js";
 import { TaskRowActionButton } from "@/workspace-grouped-tasks/task-row-action-button.js";
 import { WorktreeBadge } from "@/worktree/WorktreeBadge.js";
 import { TaskWorkflowRunLines } from "@/components/workflow-run-line/TaskWorkflowRunLines.js";
+import { deriveChineseTaskTopic } from "@/lib/chineseTaskTopic.js";
+import { prewarmWorkspaceSession } from "@/v4/workspaceConnectionRegistry.js";
 type TaskListItemIntl = { formatMessage: (desc: { id: string; }, values?: Record<string, string>) => string; };
 interface TaskListItemProps {
     workspacePath: string;
@@ -284,11 +286,28 @@ export const MemoTaskItem = memo(function TaskListItem({ workspacePath, remoteSe
     }, [isPinned, onTogglePinTask, task.taskId, workspaceActionsDisabled]);
     const handleMouseEnter = useCallback(() => {
         setHoverActionsVisible(true);
-    }, []);
+        prewarmWorkspaceSession({
+            workspacePath: task.workspacePath,
+            ...(task.workspaceIdentity ? { workspaceIdentity: task.workspaceIdentity } : {}),
+            ...(remoteSessionId ? { remoteSessionId } : {}),
+        }, task.taskId);
+    }, [remoteSessionId, task.taskId, task.workspaceIdentity, task.workspacePath]);
     const handleMouseLeave = useCallback(() => {
         setHoverActionsVisible(false);
     }, []);
     const leadingIndicator = useMemo(() => deriveTaskLeadingIndicator(task, taskActivity), [task, taskActivity]);
+    useEffect(() => {
+        if (leadingIndicator !== "loading") {
+            return;
+        }
+        prewarmWorkspaceSession({
+            workspacePath: task.workspacePath,
+            ...(task.workspaceIdentity ? { workspaceIdentity: task.workspaceIdentity } : {}),
+            ...(remoteSessionId ? { remoteSessionId } : {}),
+        }, task.taskId);
+    }, [leadingIndicator, remoteSessionId, task.taskId, task.workspaceIdentity, task.workspacePath]);
+    const topicTheme = useMemo(() => deriveChineseTaskTopic(task.title), [task.title]);
+    const displayTaskTitle = task.title ? topicTheme.displayTitle : taskTitle;
     const isTaskCron = isCronTask(task);
     const isTaskOffPeak = isOffPeakTask(task);
     const showTimelineIdleIndicator = variant === "timeline" && leadingIndicator === "none" && !isPinned;
@@ -384,9 +403,12 @@ export const MemoTaskItem = memo(function TaskListItem({ workspacePath, remoteSe
                 </span>
               </ControlHintTooltip>) : null}
             <WorktreeBadge bindingId={task.executionBindingId}/>
+            <span data-task-topic-tag={topicTheme.tag} className={cn("inline-flex h-4 shrink-0 items-center rounded px-1 text-[10px] font-medium leading-none tracking-tight", topicTheme.badgeClassName)}>
+              {topicTheme.tag}
+            </span>
             <TaskTitleOverflowText className="text-ui-base text-foreground" title={taskTitleWithChanges}>
               
-              {taskTitle}
+              {displayTaskTitle}
             </TaskTitleOverflowText>
             {task.pendingInteraction ? (<TaskInteractionBadge interaction={task.pendingInteraction} formatMessage={(id) => intl.formatMessage({ id })} onSnoozeCountdown={snoozeInteractionAutoResolution}/>) : taskAttentionDisplay ? (<Badge className="h-5 shrink-0 border-transparent bg-success/14 px-2 text-ui-base font-medium text-success dark:bg-success/18">
                 {taskAttentionDisplay}
@@ -421,9 +443,12 @@ export const MemoTaskItem = memo(function TaskListItem({ workspacePath, remoteSe
                   </span>
                 </ControlHintTooltip>) : null}
               <WorktreeBadge bindingId={task.executionBindingId}/>
+              <span data-task-topic-tag={topicTheme.tag} className={cn("inline-flex h-4 shrink-0 items-center rounded px-1 text-[10px] font-medium leading-none tracking-tight", topicTheme.badgeClassName)}>
+                {topicTheme.tag}
+              </span>
               <TaskTitleOverflowText className="text-ui-base text-foreground" title={taskTitleWithChanges}>
                 
-                {taskTitle}
+                {displayTaskTitle}
               </TaskTitleOverflowText>
               {changeSummaryNode ? (<span className={cn(isArchiveConfirming || shouldSuppressWorkspaceTaskMetadata ? "hidden" : undefined)}>
                   {changeSummaryNode}

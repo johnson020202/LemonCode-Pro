@@ -25,6 +25,7 @@ import { bumpTaskListMembershipVersion } from "@/v4/taskListMembershipVersion.js
 import { GroupItem, GroupedTaskItem } from "@/workspace-grouped-tasks/items.js";
 import { GroupDragOverlay } from "@/workspace-grouped-tasks/group-drag-overlay.js";
 import { VirtualizedGroupedTopLevelList } from "@/workspace-grouped-tasks/virtualized-top-level-list.js";
+import { prewarmWorkspaceSession } from "@/v4/workspaceConnectionRegistry.js";
 import { GroupedDraftTaskRow } from "@/workspace-grouped-tasks/draft-task-row.js";
 import { StickyGroupHeader } from "@/workspace-grouped-tasks/sticky-group-header.js";
 import type { CreateTaskRequest } from "@/app-shell/types.js";
@@ -1113,6 +1114,44 @@ export function WorkspaceGroupedTasksSection({ workspaceTabs, activeWorkspacePat
         onOpenFileTree,
         onSelectTask,
     ]);
+    // 侧边栏分组任务加载后错峰预热前 8 个最近任务，切换窗口零白屏 0ms 瞬开。
+    const topLevelPrewarmTasks = useMemo(() => {
+        const list: LCodeTaskMeta[] = [];
+        for (const node of view.nodes) {
+            if (list.length >= 8)
+                break;
+            if (node.type === "task") {
+                list.push(node.task);
+            }
+            else if (node.type === "group") {
+                for (const t of node.tasks) {
+                    if (list.length >= 8)
+                        break;
+                    list.push(t);
+                }
+            }
+        }
+        return list;
+    }, [view.nodes]);
+    const topLevelPrewarmKey = useMemo(() => topLevelPrewarmTasks.map((t) => `${t.workspacePath}:${t.taskId}`).join("|"), [topLevelPrewarmTasks]);
+    useEffect(() => {
+        if (!topLevelPrewarmKey) {
+            return undefined;
+        }
+        const timers = topLevelPrewarmTasks.map((task, index) => window.setTimeout(() => {
+            if (!task.workspacePath || !task.taskId)
+                return;
+            const rsId = getTaskRemoteSessionId(task);
+            prewarmWorkspaceSession({
+                workspacePath: task.workspacePath,
+                ...(task.workspaceIdentity ? { workspaceIdentity: task.workspaceIdentity } : {}),
+                ...(rsId ? { remoteSessionId: rsId } : {}),
+            }, task.taskId);
+        }, 300 + index * 120));
+        return () => {
+            timers.forEach((id) => window.clearTimeout(id));
+        };
+    }, [getTaskRemoteSessionId, topLevelPrewarmKey, topLevelPrewarmTasks]);
     if (shouldHideGroupedTaskContent({ initialized, loading, hasNodes: view.nodes.length > 0, hasPaintedOnce: hasPaintedGroupedListRef.current, })) {
         return null;
     }
