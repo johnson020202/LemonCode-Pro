@@ -62,8 +62,9 @@ export function createLocalWindowControllerService(options: {
                 payload: {
                     kind: "snapshot",
                     snapshot: {
+                        // seq 属于帧外层；快照内层必须声明公开协议版本。
+                        protocolVersion: 1,
                         logEpoch,
-                        seq: globalSeq,
                         tasks: [],
                     },
                 },
@@ -80,8 +81,9 @@ export function createLocalWindowControllerService(options: {
                 payload: {
                     kind: "snapshot",
                     snapshot: {
+                        // seq 属于帧外层；快照内层必须声明公开协议版本。
+                        protocolVersion: 1,
                         logEpoch,
-                        seq: globalSeq,
                         workspaces: [],
                     },
                 },
@@ -179,10 +181,8 @@ export function createLocalWindowControllerService(options: {
             return {
                 ack: {
                     subscriptionId,
-                    topic: params.topic,
                     logEpoch,
-                    seq: globalSeq,
-                    deliveryMode: "snapshot",
+                    mode: "snapshot",
                 },
             };
         },
@@ -196,10 +196,8 @@ export function createLocalWindowControllerService(options: {
             return {
                 ack: {
                     subscriptionId: params.subscriptionId,
-                    topic,
                     logEpoch,
-                    seq: globalSeq,
-                    deliveryMode: "snapshot",
+                    mode: "snapshot",
                 },
             };
         },

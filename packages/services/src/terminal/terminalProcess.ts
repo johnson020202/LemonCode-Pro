@@ -19,6 +19,7 @@ function createTurboPtyModule(turboPort: number): TerminalPtyModule {
       let cols = options?.cols ?? 100;
       let rows = options?.rows ?? 30;
       let ptyId: string | null = null;
+      let pid = 1;
       let ws: WebSocket | null = null;
       let killed = false;
       let exited = false;
@@ -56,7 +57,8 @@ function createTurboPtyModule(turboPort: number): TerminalPtyModule {
             return;
           }
           ptyId = created.id;
-          ptyObj.pid = created.pid || 1;
+          // 原生 PTY 协议的 pid 只读；异步握手后更新 getter 背后的状态。
+          pid = created.pid || 1;
           const sock = new WebSocket(`ws://127.0.0.1:${turboPort}/turbo/pty/ws/${encodeURIComponent(ptyId)}`);
           ws = sock;
           sock.addEventListener("open", () => {
@@ -82,7 +84,7 @@ function createTurboPtyModule(turboPort: number): TerminalPtyModule {
         }
       })();
       const ptyObj: IPty = {
-        pid: 1,
+        get pid() { return pid; },
         get cols() { return cols; },
         get rows() { return rows; },
         process: shell,
@@ -97,8 +99,10 @@ function createTurboPtyModule(turboPort: number): TerminalPtyModule {
         },
         write(data) {
           if (killed || exited) return;
-          if (ws && ws.readyState === WebSocket.OPEN) ws.send(data);
-          else pendingWrites.push(data);
+          // Turbo 网关消费 UTF-8 文本；缓冲区和直接发送走同一编码路径。
+          const text = typeof data === "string" ? data : data.toString("utf8");
+          if (ws && ws.readyState === WebSocket.OPEN) ws.send(text);
+          else pendingWrites.push(text);
         },
         resize(nextCols, nextRows) {
           cols = nextCols;

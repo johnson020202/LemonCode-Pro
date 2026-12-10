@@ -33,6 +33,8 @@ jobs:
         env:
           TSX_TSCONFIG_PATH: packages/ui/tsconfig.json
         run: node --import tsx --test packages/web/test/workbenchGroupPerformance.test.mjs
+      - name: Terminal and local window protocol regressions
+        run: node --import tsx --test scripts/tests/turbo-runtime-contracts.test.mjs
       - name: Typecheck workspace
         run: pnpm typecheck
       - name: Build production web
