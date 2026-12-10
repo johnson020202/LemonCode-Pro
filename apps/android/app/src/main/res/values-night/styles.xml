@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- 夜间模式保持与主样式 100% 一致的纯黑沉浸系统栏与高对比度浅色状态栏图标，禁止 ROM ForceDark 把纯黑渲染为深灰 -->
-    <style name="Theme.LemonCode" parent="android:style/Theme.Material.NoActionBar">
+    <style name="Theme.LemonCode" parent="Theme.LemonCode.SystemBars">
         <item name="android:fontFamily">sans</item>
         <item name="android:colorAccent">@color/primary</item>
         <item name="android:windowBackground">@color/background</item>
@@ -13,7 +13,6 @@
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:statusBarColor">#000000</item>
         <item name="android:navigationBarColor">#000000</item>
-        <item name="android:forceDarkAllowed">false</item>
         <item name="android:windowActionModeOverlay">true</item>
         <item name="android:alertDialogTheme">@style/Theme.LemonCode.Dialog</item>
     </style>

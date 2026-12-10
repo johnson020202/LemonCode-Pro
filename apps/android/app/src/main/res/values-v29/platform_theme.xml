@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.LemonCode.SystemBars" parent="android:style/Theme.Material.NoActionBar">
+        <!-- Android 10 起才提供 Force Dark；保留纯黑配色。 -->
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+</resources>
