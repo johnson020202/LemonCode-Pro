@@ -59,6 +59,8 @@ android {
         applicationId appIdText
         minSdk 26
         targetSdk 35
+        // 仅 arm64 附带 Node 和 Turbo；不要让依赖夹带的 ABI 被系统优先选中。
+        ndk { abiFilters 'arm64-v8a' }
         versionCode codeText.toInteger()
         versionName nameText
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
