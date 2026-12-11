@@ -181,7 +181,7 @@ async fn handle_health(State(st): State<Arc<TurboState>>) -> Json<Value> {
     Json(json!({
         "ok": true,
         "engine": "lemoncode-turbo",
-        "version": "6.6.0",
+        "version": "6.6.1",
         "gatewayPort": st.gateway_port,
         "upstreamPort": st.upstream_port,
         "lanIps": enumerate_lan_ips(),
@@ -198,12 +198,14 @@ async fn handle_health(State(st): State<Arc<TurboState>>) -> Json<Value> {
 
 async fn handle_llm_proxy(
     State(st): State<Arc<TurboState>>,
+    method: axum::http::Method,
+    uri: axum::http::Uri,
     AxPath((provider_id, subpath)): AxPath<(String, String)>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     st.llm
-        .proxy_request(&provider_id, &subpath, &headers, body)
+        .proxy_request(method, &provider_id, &subpath, uri.query(), &headers, body)
         .await
 }
 

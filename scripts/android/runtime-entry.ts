@@ -3,7 +3,7 @@
 // 2) 自动将个人与继承供应商接入本地 Rust LlmTurboRouter (/turbo/v1/{providerId})，享受 HTTP/2 连接池预热、
 //    亚毫秒级确定性缓存与 429/5xx 毫秒级多 Key / 跨渠道自动无感故障切换。
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir, platform, userInfo } from "node:os";
 import { join, resolve } from "node:path";
@@ -135,7 +135,23 @@ function bootstrapDesktopInheritedProfile(runtimeRoot: string, turboPort: number
         "modelOrder",
       ]);
 
+      const existingClientRules: Array<Record<string, any>> = [];
+      if (existsSync(dstProvFile)) {
+        try {
+          const prevDoc = JSON.parse(readFileSync(dstProvFile, "utf8")) as Record<string, any>;
+          const prevRules = prevDoc?.config?.providerConfigRules?.providerRules;
+          if (Array.isArray(prevRules)) {
+            for (const pr of prevRules) {
+              if (pr && typeof pr === "object" && typeof pr.providerId === "string") {
+                existingClientRules.push(pr);
+              }
+            }
+          }
+        } catch {}
+      }
+
       const upstreamRules: Array<Record<string, any>> = [];
+      const seenIds = new Set<string>();
       for (const rule of rawRules) {
         if (!rule || typeof rule !== "object") continue;
         const rcfg = rule.config && typeof rule.config === "object" ? rule.config : {};
@@ -144,8 +160,38 @@ function bootstrapDesktopInheritedProfile(runtimeRoot: string, turboPort: number
           if (ALLOWED.has(ck)) nextCfg[ck] = cv;
         }
         if (Object.keys(nextCfg).length === 0) continue;
+        if (typeof rule.providerId === "string") seenIds.add(rule.providerId);
         upstreamRules.push({ ...rule, config: nextCfg });
       }
+      // Preserve custom providers created directly inside LemonCode Pro (never wipe on restart!)
+      for (const existingRule of existingClientRules) {
+        const pid = String(existingRule.providerId || "");
+        if (!pid || seenIds.has(pid) || pid.startsWith("inherited-oauth-")) continue;
+        const baseUrl = String(existingRule?.config?.api?.baseUrl || "");
+        if (baseUrl.includes("/turbo/v1/")) continue;
+        seenIds.add(pid);
+        upstreamRules.push(existingRule);
+        if (!providerOrder.includes(pid)) providerOrder.push(pid);
+      }
+
+      const WORKBUDDY_AI_PREFERRED_MODELS = [
+        "deepseek-v4.1-flash",
+        "deepseek-v4.1-flash-sg",
+        "glm-5.4",
+        "glm-5.3",
+        "glm-5.3-flash",
+        "minimax-m4",
+        "minimax-m3.1-flash",
+        "kimi-k3",
+        "step-5",
+        "hy4std",
+        "hy4flash",
+        "hy4flash-free",
+        "auto",
+        "max-model",
+      ];
+      // Officially retired upstream (`code: 11166`, offline since 2026-12-03)
+      const WORKBUDDY_AI_RETIRED_MODELS = new Set(["gemini-4-hydrogen", "gemini-4-argon"]);
 
       const byChannel = new Map<
         string,
@@ -166,9 +212,18 @@ function bootstrapDesktopInheritedProfile(runtimeRoot: string, turboPort: number
           label: acc.displayName || `${acc.channelId} ${entry.tokens.length + 1}`,
           apiKey: token,
           enabled: true,
+          uid: typeof acc?.grant?.uid === "string" ? acc.grant.uid : "",
+          domain: typeof acc?.grant?.domain === "string" ? acc.grant.domain : "",
+          channelId: String(acc.channelId),
+          refreshToken: typeof acc?.grant?.refresh === "string" ? acc.grant.refresh : "",
+          enterpriseId:
+            typeof acc?.grant?.enterpriseId === "string" ? acc.grant.enterpriseId : "",
         });
         for (const m of models) {
           if (typeof m?.id === "string" && !entry.modelIds.includes(m.id)) {
+            if (acc.channelId === "workbuddy-ai" && WORKBUDDY_AI_RETIRED_MODELS.has(m.id)) {
+              continue;
+            }
             entry.modelIds.push(m.id);
           }
         }
@@ -183,6 +238,14 @@ function bootstrapDesktopInheritedProfile(runtimeRoot: string, turboPort: number
               : channelId === "workbuddy"
                 ? "WorkBuddy (OAuth)"
                 : `${channelId} (OAuth)`;
+          const orderedModels =
+            channelId === "workbuddy-ai"
+              ? WORKBUDDY_AI_PREFERRED_MODELS.filter((m) => info.modelIds.includes(m))
+              : info.modelIds;
+          const excludedModels =
+            channelId === "workbuddy-ai"
+              ? info.modelIds.filter((m) => !WORKBUDDY_AI_PREFERRED_MODELS.includes(m))
+              : [];
           upstreamRules.push({
             providerId: synthId,
             providerName: display,
@@ -190,9 +253,9 @@ function bootstrapDesktopInheritedProfile(runtimeRoot: string, turboPort: number
               group: "standard-personal",
               access: { type: "api-key", apiKey: info.tokens[0]!.apiKey, apiKeys: info.tokens },
               api: { type: "openai-chat-completions", baseUrl: info.baseUrl },
-              personalModelIds: info.modelIds,
-              excludedModelIds: [],
-              modelOrder: info.modelIds,
+              personalModelIds: orderedModels,
+              excludedModelIds: excludedModels,
+              modelOrder: orderedModels,
             },
           });
           if (!providerOrder.includes(synthId)) providerOrder.push(synthId);
@@ -212,8 +275,25 @@ function bootstrapDesktopInheritedProfile(runtimeRoot: string, turboPort: number
         mode: 0o600,
       });
 
+      // Strip Rust-only OAuth routing metadata (`uid`/`domain`/`channelId`/`refreshToken`/`enterpriseId`)
+      // before writing `provider_config.json`, because `@lcode/provider` validates `apiKeys` with Zod `.strict()`!
+      const sanitizeClientAccess = (access: Record<string, any> | undefined) => {
+        if (!access || typeof access !== "object") return access;
+        if (!Array.isArray(access.apiKeys)) return access;
+        return {
+          ...access,
+          apiKeys: access.apiKeys.map((k: Record<string, any>) => ({
+            id: k.id,
+            ...(typeof k.label === "string" ? { label: k.label } : {}),
+            apiKey: k.apiKey,
+            ...(typeof k.enabled === "boolean" ? { enabled: k.enabled } : {}),
+          })),
+        };
+      };
+
       // Route OpenAI-compatible channels through local Rust Turbo AI Router (`http://127.0.0.1:<turboPort>/turbo/v1/<providerId>`)
       const clientRules = upstreamRules.map((rule) => {
+        const cleanAccess = sanitizeClientAccess(rule?.config?.access);
         if (
           turboPort > 0 &&
           rule?.config?.api?.type === "openai-chat-completions" &&
@@ -223,6 +303,7 @@ function bootstrapDesktopInheritedProfile(runtimeRoot: string, turboPort: number
             ...rule,
             config: {
               ...rule.config,
+              ...(cleanAccess ? { access: cleanAccess } : {}),
               api: {
                 ...rule.config.api,
                 baseUrl: `http://127.0.0.1:${turboPort}/turbo/v1/${encodeURIComponent(rule.providerId)}`,
@@ -230,7 +311,9 @@ function bootstrapDesktopInheritedProfile(runtimeRoot: string, turboPort: number
             },
           };
         }
-        return rule;
+        return cleanAccess
+          ? { ...rule, config: { ...rule.config, access: cleanAccess } }
+          : rule;
       });
 
       const clientDoc = {
@@ -303,6 +386,33 @@ async function main(): Promise<void> {
         () => {},
       );
     }, 600);
+
+    // 后台低开销热同步：当原版 LCode 刷新 OAuth Token 或用户变更供应商配置时，15s 内自动同步到 LlmTurboRouter
+    const srcV2 = join(homedir(), ".lcode", "v2");
+    const watchFiles = [join(srcV2, "credentials.json"), join(srcV2, "provider_config.json")];
+    const readStamp = (): string =>
+      watchFiles
+        .map((fp) => {
+          try {
+            return String(statSync(fp).mtimeMs);
+          } catch {
+            return "0";
+          }
+        })
+        .join("|");
+    let lastStamp = readStamp();
+    setInterval(() => {
+      const nextStamp = readStamp();
+      if (nextStamp !== lastStamp) {
+        lastStamp = nextStamp;
+        try {
+          bootstrapDesktopInheritedProfile(runtimeRoot, turboPort);
+          void fetch(`http://127.0.0.1:${turboPort}/turbo/llm/reload`, { method: "POST" }).catch(
+            () => {},
+          );
+        } catch {}
+      }
+    }, 15_000).unref();
   }
   console.info("[android-runtime] runtime ready");
 }

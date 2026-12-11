@@ -284,11 +284,13 @@ pub async fn run_benchmarks(workspace_dir: &Path) -> Result<Value> {
                 id: "k-rate-limited".into(),
                 label: "Dead 429 Key".into(),
                 secret: "dead-key".into(),
+                ..Default::default()
             },
             KeySlot {
                 id: "k-healthy".into(),
                 label: "Healthy Key".into(),
                 secret: "healthy-key".into(),
+                ..Default::default()
             },
         ],
         model_ids: vec!["glm-5.4".into()],
